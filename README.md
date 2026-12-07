@@ -1,18 +1,148 @@
-# Exchange Server 2019 Recovery Manual
+<a name="readme-top"></a>
+
+<div align="center">
+    
+# Восстановление Exchange Server 2019 после утраты EDGE и SANDBOX-MAIL-1
+
+</div>
+
+## 📘 О документе
+
+Документ представляет собой пошаговую техническую инструкцию по восстановлению инфраструктуры **Microsoft Exchange Server 2019** после безвозвратной утраты пограничного транспортного сервера **EDGE** и одного из серверов почтовых ящиков **MAIL-1**.
+
+Восстановление рассматривается в условиях, когда объекты утраченных серверов сохранились в Active Directory, а единственным работоспособным сервером почтовых ящиков остался **MAIL-2**, на котором продолжает функционировать DAG с доступными копиями баз данных.
+
+Основная задача — последовательно восстановить работоспособность почтовой инфраструктуры, вернуть оба сервера в штатную конфигурацию и обеспечить репликацию баз данных и корректную маршрутизацию почты.
+
+В инструкции подробно разобраны:
+
+- причины невозможности восстановления сервера на CU14 и доступные пути решения;
+- подготовка и очистка DAG перед обновлением;
+- обновление MAIL-2 до CU15 и установка обновления безопасности;
+- восстановление или переустановка EDGE, настройка сертификатов и EdgeSync;
+- проверка транспортной подсистемы и работоспособности почты;
+- восстановление MAIL-1 с использованием режима `RecoverServer`;
+- возвращение MAIL-1 в DAG, создание копий баз данных и распределение активных копий;
+- назначение сертификатов и итоговая проверка инфраструктуры;
+- типовые ошибки, их причины и способы устранения.
+
+Материал построен в строгой последовательности выполнения работ. Для каждого этапа приведены необходимые команды PowerShell, проверки состояния компонентов, ожидаемые результаты и действия при отклонениях от штатного состояния.
+
+**Результатом выполнения описанной процедуры** является восстановленная конфигурация Exchange Server 2019 CU15 с двумя серверами почтовых ящиков в DAG, работоспособным пограничным транспортным сервером EDGE, здоровыми копиями баз данных и проверенной отправкой и получением почты.
+
+<div align="center">
+
+![Exchange Server](https://img.shields.io/badge/Exchange-Server_2019-0078D4?style=for-the-badge&logo=microsoft-exchange&logoColor=white)
+![Windows Server](https://img.shields.io/badge/Windows-Server-0078D4?style=for-the-badge&logo=windows&logoColor=white)
+![PowerShell](https://img.shields.io/badge/PowerShell-Automation-5391FE?style=for-the-badge&logo=powershell&logoColor=white)
+![DAG](https://img.shields.io/badge/DAG-Database_Group-2E8B57?style=for-the-badge)
+![Recovery](https://img.shields.io/badge/Recovery-Exchange-orange?style=for-the-badge)
+
+</div>
+
+<details>
+<summary><strong>Содержание</strong></summary>
+
+- [1. Исходная ситуация и ключевое ограничение CU14](#1-исходная-ситуация-и-ключевое-ограничение-cu14)
+  - [1.1. Почему восстановление на CU14 невозможно](#11-почему-восстановление-на-cu14-невозможно)
+  - [1.2. Два допустимых пути восстановления](#12-два-допустимых-пути-восстановления)
+  - [1.3. Путь A (по официальному KB)](#13-путь-a-по-официальному-kb)
+  - [1.4. Путь B (применён в данном сценарии)](#14-путь-b-применён-в-данном-сценарии)
+  - [1.5. Официальные источники и перечень файлов](#15-официальные-источники-и-перечень-файлов)
+- [2. Общие принципы](#2-общие-принципы)
+  - [2.1. Порядок работ](#21-порядок-работ)
+  - [2.2. Подготовка каждого сервера перед установкой CU](#22-подготовка-каждого-сервера-перед-установкой-cu)
+  - [2.3. Режим обслуживания](#23-режим-обслуживания)
+  - [2.4. Extended Protection и SSL offloading](#24-extended-protection-и-ssl-offloading)
+- [3. Подготовка DAG перед обновлением MAIL-2](#3-подготовка-dag-перед-обновлением-mail-2)
+  - [3.1. Зафиксировать текущее состояние](#31-зафиксировать-текущее-состояние)
+  - [3.2. Удалить копии баз данных на недоступном сервере](#32-удалить-копии-баз-данных-на-недоступном-сервере)
+  - [3.3. Вывести сервер из DAG и удалить узел из кластера](#33-вывести-сервер-из-dag-и-удалить-узел-из-кластера)
+- [4. Этап 1. Обновление MAIL-2 до CU15](#4-этап-1-обновление-mail-2-до-cu15)
+  - [4.1. Зафиксировать исходное состояние](#41-зафиксировать-исходное-состояние)
+  - [4.2. Обновления Windows](#42-обновления-windows)
+  - [4.3. Проверка предусловий](#43-проверка-предусловий)
+  - [4.4. Проверка Extended Protection и SSL offloading](#44-проверка-extended-protection-и-ssl-offloading)
+  - [4.5. Подготовка Active Directory](#45-подготовка-active-directory)
+  - [4.6. Убедиться, что очереди пусты и нет ошибок доставки](#46-убедиться-что-очереди-пусты-и-нет-ошибок-доставки)
+  - [4.7. Установка CU15](#47-установка-cu15)
+  - [4.8. Проверка после установки](#48-проверка-после-установки)
+  - [4.9. Установка обновления безопасности SU](#49-установка-обновления-безопасности-su)
+  - [4.10. Проверка версии после установки SU](#410-проверка-версии-после-установки-su)
+  - [4.11. Запуск служб при необходимости](#411-запуск-служб-при-необходимости)
+- [5. Этап 2. Восстановление EDGE до CU15](#5-этап-2-восстановление-edge-до-cu15)
+  - [5.1. Установка CU15 на EDGE](#51-установка-cu15-на-edge)
+    - [5.1.1. Создание виртуальной машины](#511-создание-виртуальной-машины)
+    - [5.1.2. Настройка DNS-суффикса](#512-настройка-dns-суффикса)
+    - [5.1.3. Обновления Windows](#513-обновления-windows)
+    - [5.1.4. Установка компонентов](#514-установка-компонентов)
+    - [5.1.5. Установка роли Edge Transport](#515-установка-роли-edge-transport)
+    - [5.1.6. Запуск служб](#516-запуск-служб)
+    - [5.1.7. Установка обновления безопасности SU](#517-установка-обновления-безопасности-su)
+    - [5.1.8. Установка сертификата](#518-установка-сертификата)
+    - [5.1.9. Создание подписки EdgeSync](#519-создание-подписки-edgesync)
+    - [5.1.10. Запуск и проверка синхронизации](#5110-запуск-и-проверка-синхронизации)
+    - [5.1.11. Установка Exchange DKIM Signer](#5111-установка-exchange-dkim-signer)
+    - [5.1.12. Проверка работоспособности](#5112-проверка-работоспособности)
+  - [5.2. Обновление до CU15 на EDGE](#52-обновление-до-cu15-на-edge)
+    - [5.2.1. Обновления Windows](#521-обновления-windows)
+    - [5.2.2. Проверка состояния перед обновлением](#522-проверка-состояния-перед-обновлением)
+    - [5.2.3. Установка CU15](#523-установка-cu15)
+    - [5.2.4. Запуск служб](#524-запуск-служб)
+    - [5.2.5. Установка обновления безопасности SU](#525-установка-обновления-безопасности-su)
+    - [5.2.6. Проверка версии](#526-проверка-версии)
+    - [5.2.7. Проверка и исправление serialNumber в AD](#527-проверка-и-исправление-serialnumber-в-ad)
+    - [5.2.8. Проверка подписки и синхронизации](#528-проверка-подписки-и-синхронизации)
+  - [5.3. Диагностика типовых проблем этапа EDGE](#53-диагностика-типовых-проблем-этапа-edge)
+  - [5.4. Чек-лист этапа EDGE](#54-чек-лист-этапа-edge)
+- [6. Этап 3. Проверка почты до восстановления SANDBOX-MAIL-1](#6-этап-3-проверка-почты-до-восстановления-SANDBOX-MAIL-1)
+  - [6.1. Проверка EdgeSync](#61-проверка-edgesync)
+  - [6.2. Проверка приоритета агента DKIM](#62-проверка-приоритета-агента-dkim)
+  - [6.3. Тест почты и подписи](#63-тест-почты-и-подписи)
+- [7. Этап 4. Восстановление SANDBOX-MAIL-1 на CU15](#7-этап-4-восстановление-SANDBOX-MAIL-1-на-cu15)
+  - [7.1. Требования к восстанавливаемой машине](#71-требования-к-восстанавливаемой-машине)
+  - [7.2. Обновления Windows и проверка перезагрузки](#72-обновления-windows-и-проверка-перезагрузки)
+  - [7.3. Проверка имени, FQDN и доверия](#73-проверка-имени-fqdn-и-доверия)
+  - [7.4. Проверка watermark и остатков Search Foundation](#74-проверка-watermark-и-остатков-search-foundation)
+  - [7.5. Подготовка объекта сервера в AD](#75-подготовка-объекта-сервера-в-ad)
+  - [7.6. Повторная проверка DAG](#76-повторная-проверка-dag)
+  - [7.7. Снять подписку EDGE перед восстановлением](#77-снять-подписку-edge-перед-восстановлением)
+  - [7.8. Запуск восстановления](#78-запуск-восстановления)
+  - [7.9. Проверка после установки](#79-проверка-после-установки)
+  - [7.10. Установка SU](#710-установка-su)
+  - [7.11. Запуск служб после установки](#711-запуск-служб-после-установки)
+    - [7.11.1. Зафиксировать текущее состояние](#7111-зафиксировать-текущее-состояние)
+    - [7.11.2. Установить автоматический тип запуска](#7112-установить-автоматический-тип-запуска)
+    - [7.11.3. Запустить службы в требуемом порядке](#7113-запустить-службы-в-требуемом-порядке)
+    - [7.11.4. Действия, если служба не запускается](#7114-действия-если-служба-не-запускается)
+  - [7.12. Проверка Extended Protection](#712-проверка-extended-protection)
+- [8. Этап 5. Переподписка EDGE, DAG, копии и распределение активных баз](#8-этап-5-переподписка-edge-dag-копии-и-распределение-активных-баз)
+  - [8.1. Переподписка EDGE](#81-переподписка-edge)
+  - [8.2. Ввод SANDBOX-MAIL-1 в DAG](#82-ввод-SANDBOX-MAIL-1-в-dag)
+  - [8.3. Проверка состояния DAG](#83-проверка-состояния-dag)
+  - [8.4. Добавление копий баз данных](#84-добавление-копий-баз-данных)
+  - [8.5. Импорт и назначение сертификатов](#85-импорт-и-назначение-сертификатов)
+  - [8.6. Распределение активных баз данных между серверами](#86-распределение-активных-баз-данных-между-серверами)
+  - [8.7. Финальная проверка](#87-финальная-проверка)
+- [9. Итоговое ожидаемое состояние](#9-итоговое-ожидаемое-состояние)
+- [10. Типовые ошибки и решения](#10-типовые-ошибки-и-решения)
+- [11. Чек-лист восстановления](#11-чек-лист-восстановления)
+
+</details>
 
 ## 1. Исходная ситуация и ключевое ограничение CU14
 
-Удалены (безвозвратно) виртуальные машины EDGE и SANDBOX-MAIL-1. 
+Удалены (безвозвратно) виртуальные машины EDGE и SANDBOX-SANDBOX-MAIL-1. 
 В AD объекты серверов сохранились. Остались SANDBOX-MAIL-2 (единственный рабочий сервер почтовых ящиков) и свидетель DAG на sandbox-DC.
 Организация работает на Exchange Server 2019 CU14.
 
-Состояние DAG на момент начала работ: DAG01 существует, MAIL-1 числится недоступным членом, копии баз данных есть только на MAIL-2.
+Состояние DAG на момент начала работ: DAG01 существует, SANDBOX-MAIL-1 числится недоступным членом, копии баз данных есть только на MAIL-2.
 
 ### 1.1. Почему восстановление на CU14 невозможно
 
 Попытка выполнить Setup.exe `/m:RecoverServer` с носителем CU14 завершается ошибкой на этапе роли клиентского доступа.
 
-```PowerShell
+```powershell
 System.Management.Automation.ParameterBindingException: Не удается привязать параметр
 ExtendedProtectionTokenChecking. Не удается преобразовать значение NULL в тип
 ExtendedProtectionTokenCheckingMode. Допустимые значения: None; Allow; Require.
@@ -21,7 +151,9 @@ ExtendedProtectionTokenCheckingMode. Допустимые значения: None
 
 Это известный дефект CU14: значение переменной, используемой при создании виртуального каталога, не определено в Exchange Server 2019 CU14. Дефект исправлен в CU15.
 
-Официальное описание и рекомендации Microsoft - [ссылка](https://support.microsoft.com/ru-ru/servicing/exchange/server/cannot-convert-null-to-type-error-and-exchange-2019-cu14-recoverserver-fails)
+Официальное описание и рекомендации Microsoft:
+
+> [Статья](https://support.microsoft.com/ru-ru/servicing/exchange/server/cannot-convert-null-to-type-error-and-exchange-2019-cu14-recoverserver-fails)
 
 Ключи `/DoNotEnableEP` и `/DoNotEnableEP_FEEndpoints` данную ошибку не обходят.
 Проверены оба варианта и их комбинация: ошибка сохраняется, так как переменная формируется внутри установщика и не зависит от этих ключей.
@@ -40,26 +172,26 @@ ExtendedProtectionTokenCheckingMode. Допустимые значения: None
 3. Установить предусловия CU13.
 4. Задать serialNumber объекта сервера в AD.
 
-```PowerShell
-Set-ADObject "CN=SANDBOX-MAIL-1,CN=Servers,CN=Exchange Administrative Group (FYDIBOHF23SPDLT),CN=Administrative Groups,CN=BitOrg,CN=Microsoft Exchange,CN=Services,CN=Configuration,DC=bit,DC=local" -Replace @{ SerialNumber="Version 15.2 (Build 31258.12)" }
+```powershell
+Set-ADObject "CN=SANDBOX-SANDBOX-MAIL-1,CN=Servers,CN=Exchange Administrative Group (FYDIBOHF23SPDLT),CN=Administrative Groups,CN=BitOrg,CN=Microsoft Exchange,CN=Services,CN=Configuration,DC=bit,DC=local" -Replace @{ SerialNumber="Version 15.2 (Build 31258.12)" }
 ```
 
 5. Выполнить восстановление с носителя CU13.
 
-```PowerShell
+```powershell
 Setup.exe /m:RecoverServer /IAcceptExchangeServerLicenseTerms_DiagnosticDataOFF
 ```
 
 6. Перезагрузить сервер.
 7. Установить предусловия CU14 и выполнить обновление с носителя CU14.
 
-```PowerShell
+```powershell
 Setup.exe /m:upgrade /IAcceptExchangeServerLicenseTerms_DiagnosticDataOFF
 ```
 
 ### 1.4. Путь B (применён в данном сценарии)
 
-Организация обновляется до CU15, затем MAIL-1 восстанавливается с носителя CU15. Порядок строгий: подготовка DAG, обновление MAIL-2, восстановление EDGE, проверка почты, восстановление MAIL-1, возврат в DAG.
+Организация обновляется до CU15, затем SANDBOX-MAIL-1 восстанавливается с носителя CU15. Порядок строгий: подготовка DAG, обновление MAIL-2, восстановление EDGE, проверка почты, восстановление SANDBOX-MAIL-1, возврат в DAG.
 
 ### 1.5. Официальные источники и перечень файлов
 
@@ -92,7 +224,7 @@ Setup.exe /m:upgrade /IAcceptExchangeServerLicenseTerms_DiagnosticDataOFF
 
 Проверить контрольную сумму образа CU15 до использования.
 
-```PowerShell
+```powershell
 (Get-FileHash "C:\DISTRIB\ExchangeServer2019-x64-cu15.iso" -Algorithm SHA256).Hash -eq "07C3FC1627DDE4B88CB8D25EAB5F16923CC12DAC014E5965B633FAC8FCA629AE"
 ```
 
@@ -102,12 +234,12 @@ Setup.exe /m:upgrade /IAcceptExchangeServerLicenseTerms_DiagnosticDataOFF
 
 ### 2.1. Порядок работ
 
-1. Подготовка DAG: вывод недоступного MAIL-1 и удаление его копий баз.
+1. Подготовка DAG: вывод недоступного SANDBOX-MAIL-1 и удаление его копий баз.
 2. Обновление MAIL-2 до CU15 и установка SU.
 3. Обновление EDGE до CU15 и установка SU.
 4. Проверка работоспособности почты и EdgeSync.
-5. Восстановление MAIL-1 с носителя CU15 и установка SU.
-6. Переподписка EDGE, возврат MAIL-1 в DAG, копии баз, распределение активных копий, сертификаты.
+5. Восстановление SANDBOX-MAIL-1 с носителя CU15 и установка SU.
+6. Переподписка EDGE, возврат SANDBOX-MAIL-1 в DAG, копии баз, распределение активных копий, сертификаты.
 
 ### 2.2. Подготовка каждого сервера перед установкой CU
 
@@ -124,7 +256,7 @@ Setup.exe /m:upgrade /IAcceptExchangeServerLicenseTerms_DiagnosticDataOFF
 
 Начиная с CU14 Setup включает Windows Extended Protection. Проверить готовность до обновления.
 
-```PowerShell
+```powershell
 Get-OWAVirtualDirectory -Server SANDBOX-MAIL-2 | ft Name, ExtendedProtectionTokenChecking
 Get-ECPVirtualDirectory -Server SANDBOX-MAIL-2 | ft Name, ExtendedProtectionTokenChecking
 Get-MapiVirtualDirectory -Server SANDBOX-MAIL-2 | ft Name, ExtendedProtectionTokenChecking
@@ -136,7 +268,7 @@ Get-PowerShellVirtualDirectory -Server SANDBOX-MAIL-2 | ft Name, ExtendedProtect
 
 Признак наличия SSL offloading: клиентам отдается сертификат, выданный не Exchange (сертификат балансировщика), либо адрес в DNS указывает не на сервер Exchange.
 
-```PowerShell
+```powershell
 Resolve-DnsName mail.cmdlets.ru
 ```
 
@@ -161,7 +293,7 @@ Resolve-DnsName mail.cmdlets.ru
 
 ## 3. Подготовка DAG перед обновлением MAIL-2
 
-Перед обновлением сервера почтовых ящиков из DAG необходимо удалить недоступного члена (MAIL-1) и его копии баз данных.
+Перед обновлением сервера почтовых ящиков из DAG необходимо удалить недоступного члена (SANDBOX-MAIL-1) и его копии баз данных.
 Иначе группа доступности находится в разбитом состоянии, а обновление выполняется при несуществующем участнике.
 
 ### 3.1. Зафиксировать текущее состояние
@@ -170,7 +302,7 @@ Resolve-DnsName mail.cmdlets.ru
 
 Цель: зафиксировать конфигурацию DAG до начала работ, чтобы точно определить, что подлежит удалению, и сохранить снимок состояния для протокола и последующего сравнения.
 
-```PowerShell
+```powershell
 $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $log = "C:\PreDagCleanup-MAIL-2-$stamp.txt"
 
@@ -191,25 +323,25 @@ Stop-Transcript
 
 | Состояние | Что означает | Дальнейшие действия |
 |---|---|---|
-| В Servers присутствует SANDBOX-MAIL-1, в кластере узел в состоянии Down, у баз есть копии на MAIL-1 | MAIL-1 числится членом DAG, копии сохранены в конфигурации | Переходить к разделу 3.2 |
-| В Servers присутствует SANDBOX-MAIL-1, но копий баз на нем нет | Членство в DAG осталось, копии уже удалены | Пропустить 3.2, перейти к 3.3 |
-| В Servers только SANDBOX-MAIL-2, узла MAIL-1 в кластере нет | DAG уже очищен ранее | Раздел 3 выполнен, переходить к разделу 4 |
+| В Servers присутствует SANDBOX-SANDBOX-MAIL-1, в кластере узел в состоянии Down, у баз есть копии на SANDBOX-MAIL-1 | SANDBOX-MAIL-1 числится членом DAG, копии сохранены в конфигурации | Переходить к разделу 3.2 |
+| В Servers присутствует SANDBOX-SANDBOX-MAIL-1, но копий баз на нем нет | Членство в DAG осталось, копии уже удалены | Пропустить 3.2, перейти к 3.3 |
+| В Servers только SANDBOX-MAIL-2, узла SANDBOX-MAIL-1 в кластере нет | DAG уже очищен ранее | Раздел 3 выполнен, переходить к разделу 4 |
 
 Ожидаемые значения при первом выполнении:
 
 | Проверка | Ожидаемое значение |
 |---|---|
-| Get-DatabaseAvailabilityGroup Servers | присутствуют SANDBOX-MAIL-2 и SANDBOX-MAIL-1 |
-| Get-ClusterNode | SANDBOX-MAIL-2 в состоянии Up, SANDBOX-MAIL-1 в состоянии Down |
+| Get-DatabaseAvailabilityGroup Servers | присутствуют SANDBOX-MAIL-2 и SANDBOX-SANDBOX-MAIL-1 |
+| Get-ClusterNode | SANDBOX-MAIL-2 в состоянии Up, SANDBOX-SANDBOX-MAIL-1 в состоянии Down |
 | Get-MailboxDatabase MountedOnServer | базы смонтированы на MAIL-2 |
-| Get-MailboxDatabaseCopyStatus | присутствуют пассивные копии на MAIL-1 |
+| Get-MailboxDatabaseCopyStatus | присутствуют пассивные копии на SANDBOX-MAIL-1 |
 | Get-Queue | очередей с сообщениями нет |
 
 Отклонения, требующие внимания:
 
 - Баз данных нет или они не смонтированы на MAIL-2. Проверить состояние копий и при необходимости смонтировать до начала работ.
 
-```PowerShell
+```powershell
 Get-MailboxDatabaseCopyStatus | ft DatabaseName, Name, Status
 Mount-Database -Identity DB_HDD_1 -ErrorAction SilentlyContinue
 Mount-Database -Identity DB_HDD_2 -ErrorAction SilentlyContinue
@@ -217,33 +349,35 @@ Mount-Database -Identity DB_HDD_2 -ErrorAction SilentlyContinue
 
 - В очередях есть сообщения с заполненным LastError. Выяснить причину до начала работ по DAG.
 
-```PowerShell
+```powershell
 Get-Queue | Where-Object { $_.LastError -ne $null } | fl Identity, NextHopDomain, Status, MessageCount, LastError
 ```
 
 - Кластерная служба не запущена на MAIL-2. Проверить и запустить.
 
-```PowerShell
+```powershell
 Get-Service ClusSvc | ft Name, Status, StartType
 Start-Service ClusSvc -ErrorAction SilentlyContinue
 ```
 
+> [!IMPORTANT]
 > Переходить к следующему шагу только после того, как зафиксировано состояние и определено, требуется ли удаление копий и вывод сервера из DAG.
 
 ### 3.2. Удалить копии баз данных на недоступном сервере
 
-```PowerShell
-Remove-MailboxDatabaseCopy -Identity DB_HDD_1\SANDBOX-MAIL-1 -Confirm:$false
-Remove-MailboxDatabaseCopy -Identity DB_HDD_2\SANDBOX-MAIL-1 -Confirm:$false
+```powershell
+Remove-MailboxDatabaseCopy -Identity DB_HDD_1\SANDBOX-SANDBOX-MAIL-1 -Confirm:$false
+Remove-MailboxDatabaseCopy -Identity DB_HDD_2\SANDBOX-SANDBOX-MAIL-1 -Confirm:$false
 Get-MailboxDatabase -Status | ft Name, Servers
 ```
+> [!NOTE]
 > Предупреждения об ошибках `RPC` и доступе к реестру ожидаемы, так как сервер недоступен. Главное, чтобы копия исчезла из конфигурации.
 
 ### 3.3. Вывести сервер из DAG и удалить узел из кластера
 
-```PowerShell
-Remove-DatabaseAvailabilityGroupServer -Identity DAG01 -MailboxServer SANDBOX-MAIL-1 -ConfigurationOnly -Confirm:$false
-Remove-ClusterNode -Name SANDBOX-MAIL-1 -Force -ErrorAction SilentlyContinue
+```powershell
+Remove-DatabaseAvailabilityGroupServer -Identity DAG01 -MailboxServer SANDBOX-SANDBOX-MAIL-1 -ConfigurationOnly -Confirm:$false
+Remove-ClusterNode -Name SANDBOX-SANDBOX-MAIL-1 -Force -ErrorAction SilentlyContinue
 Get-DatabaseAvailabilityGroup DAG01 | fl Name, Servers
 Get-ClusterNode | ft Name, State
 ```
@@ -252,7 +386,7 @@ Get-ClusterNode | ft Name, State
 
 > [!IMPORTANT]
 > Если ранее выполнялся откат снапшота контроллера домена, членство в DAG и копии баз могут вернуться в прежнее состояние.
-> В этом случае процедуру необходимо повторить перед восстановлением MAIL-1.
+> В этом случае процедуру необходимо повторить перед восстановлением SANDBOX-MAIL-1.
 
 ## 4. Этап 1. Обновление MAIL-2 до CU15
 
@@ -260,7 +394,7 @@ Get-ClusterNode | ft Name, State
 
 Цель: сохранить состояние сервера и DAG до обновления, чтобы после установки сравнить результат и своевременно выявить отклонения. Вывод сохраняется в файл.
 
-```PowerShell
+```powershell
 $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $log = "C:\PreUpgrade-MAIL-2-$stamp.txt"
 
@@ -286,10 +420,10 @@ Stop-Transcript
 |---|---|
 | AdminDisplayVersion | текущий накопительный пакет организации, например 15.2 (Build 1544.4) для CU14 |
 | FileVersion | текущая сборка файлов Exchange |
-| DAG Servers | только SANDBOX-MAIL-2, MAIL-1 уже выведен |
+| DAG Servers | только SANDBOX-MAIL-2, SANDBOX-MAIL-1 уже выведен |
 | OperationalServers | только SANDBOX-MAIL-2 |
 | PrimaryActiveManager | SANDBOX-MAIL-2 |
-| Get-ClusterNode | SANDBOX-MAIL-2 в состоянии Up, узла MAIL-1 нет |
+| Get-ClusterNode | SANDBOX-MAIL-2 в состоянии Up, узла SANDBOX-MAIL-1 нет |
 | Get-MailboxDatabase | базы смонтированы на MAIL-2 |
 | Get-MailboxDatabaseCopyStatus | копии только на MAIL-2, статус Mounted |
 | Get-Queue | очередей с сообщениями нет |
@@ -297,10 +431,10 @@ Stop-Transcript
 
 Действия при отклонениях:
 
-- MAIL-1 все еще числится в DAG или кластере. Вернуться к разделу 3 и повторить вывод сервера из DAG.
+- SANDBOX-MAIL-1 все еще числится в DAG или кластере. Вернуться к разделу 3 и повторить вывод сервера из DAG.
 - Базы данных не смонтированы или копии в статусе, отличном от `Mounted` и `Healthy`. Устранить до обновления.
 
-```PowerShell
+```powershell
 Get-MailboxDatabaseCopyStatus | ft DatabaseName, Name, Status, CopyQueueLength, ReplayQueueLength
 Mount-Database -Identity DB_HDD_1 -ErrorAction SilentlyContinue
 Mount-Database -Identity DB_HDD_2 -ErrorAction SilentlyContinue
@@ -308,18 +442,19 @@ Mount-Database -Identity DB_HDD_2 -ErrorAction SilentlyContinue
 
 - В очередях есть сообщения. Дождаться доставки или выяснить причину задержки.
 
-```PowerShell
+```powershell
 Get-Queue | ft Identity, NextHopDomain, Status, MessageCount, LastError -AutoSize
 Get-MessageTrackingLog -Start (Get-Date).AddHours(-1) | ft Timestamp, EventId, Recipients, MessageSubject, RecipientStatus -AutoSize
 ```
 
 - Test-ServiceHealth показывает ошибку. Проверить список незапущенных служб и запустить их до обновления.
 
-```PowerShell
+```powershell
 Test-ServiceHealth
 Get-Service MSExchangeIS, MSExchangeRPC, MSExchangeServiceHost, MSExchangeTransport, MSExchangeRepl, MSExchangeEdgeSync | ft Name, Status, StartType
 ```
 
+> [!IMPORTANT]
 > Переходить к следующему шагу только при соответствии состояния ожидаемым значениям.
 > Снимок состояния сохранить: он понадобится для сравнения после установки и для протокола работ.
 
@@ -335,7 +470,7 @@ Get-Service MSExchangeIS, MSExchangeRPC, MSExchangeServiceHost, MSExchangeTransp
 
 После перезагрузки проверить сборку ОС и отсутствие ожидающей перезагрузки.
 
-```PowerShell
+```powershell
 Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion" | Select-Object ProductName, CurrentBuild, UBR, DisplayVersion
 Get-HotFix | Sort-Object InstalledOn -Descending | Select-Object -First 10 | ft HotFixID, InstalledOn, Description
 Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager" -Name PendingFileRenameOperations -ErrorAction SilentlyContinue
@@ -359,13 +494,13 @@ Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\
 
 - Значение `PendingFileRenameOperations` присутствует. Перезагрузить сервер и проверить повторно.
 
-```PowerShell
+```powershell
 Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager" -Name PendingFileRenameOperations -ErrorAction SilentlyContinue
 ```
 
 - Записи остаются и после перезагрузки. Как правило, это файлы драйверов печати в путях spool\V4Dirs. Удалить свойство с предварительным бэкапом ветки реестра.
 
-```PowerShell
+```powershell
 reg export "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager" C:\Backup-SessionManager.reg /y
 Remove-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager" -Name PendingFileRenameOperations -Force
 Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager" -Name PendingFileRenameOperations -ErrorAction SilentlyContinue
@@ -379,7 +514,7 @@ Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager" -Name 
 
 Цель: убедиться, что установлены компоненты, требуемые CU15, и достаточно дискового пространства.
 
-```PowerShell
+```powershell
 Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full" -ErrorAction SilentlyContinue | Select-Object Release, Version
 Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" | Where-Object { $_.DisplayName -like "*Visual C++*" } | Select-Object DisplayName, DisplayVersion | Sort-Object DisplayName | ft -AutoSize
 $d = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='C:'"
@@ -409,6 +544,7 @@ $freeGB = [math]::Round($d.FreeSpace / 1GB, 2)
 - Отсутствует Visual C++ 2012 или 2013. Установить соответствующий распространяемый пакет с официального сайта Microsoft и перезагрузить сервер.
 - Свободного места меньше 10 ГБ. Освободить место на диске и проверить повторно.
 
+> [!IMPORTANT]
 > Переходить к подготовке Active Directory и установке CU только при соответствии всем ожидаемым значениям.
 
 ### 4.4. Проверка Extended Protection и SSL offloading
@@ -420,13 +556,13 @@ $freeGB = [math]::Round($d.FreeSpace / 1GB, 2)
 Для CU15 изменения схемы не требуются, изменения конфигурации AD требуются.
 Подготовку выполнить с носителя CU15 из командной строки от администратора под учетной записью с правами Enterprise Admins.
 
-```PowerShell
+```powershell
 Setup.exe /PrepareAD /IAcceptExchangeServerLicenseTerms_DiagnosticDataOFF
 ```
 
 Проверить результат.
 
-```PowerShell
+```powershell
 Get-ADObject -Identity "CN=Microsoft Exchange,CN=Services,CN=Configuration,DC=bit,DC=local" -Properties objectVersion, msExchProductID | fl objectVersion, msExchProductID
 ```
 
@@ -437,7 +573,7 @@ Get-ADObject -Identity "CN=Microsoft Exchange,CN=Services,CN=Configuration,DC=bi
 
 Проверка выполняется на обновляемом сервере MAIL-2.
 
-```PowerShell
+```powershell
 Get-Queue | ft Identity, NextHopDomain, Status, MessageCount, LastError -AutoSize
 Get-Queue | Where-Object { $_.MessageCount -gt 0 } | ft Identity, NextHopDomain, Status, MessageCount, LastError -AutoSize
 ```
@@ -446,7 +582,7 @@ Get-Queue | Where-Object { $_.MessageCount -gt 0 } | ft Identity, NextHopDomain,
 
 Дополнительно проверить очереди на EDGE, чтобы исключить накопление почты на периметре.
 
-```PowerShell
+```powershell
 Get-Queue | ft Identity, NextHopDomain, Status, MessageCount, LastError -AutoSize
 ```
 
@@ -454,7 +590,7 @@ Get-Queue | ft Identity, NextHopDomain, Status, MessageCount, LastError -AutoSiz
 
 - В очередях есть сообщения с заполненным `LastError`. Это признак проблемы доставки. Выяснить причину и устранить до обновления.
 
-```PowerShell
+```powershell
 Get-Queue | Where-Object { $_.LastError -ne $null } | fl Identity, NextHopDomain, Status, MessageCount, LastError
 Get-MessageTrackingLog -Start (Get-Date).AddHours(-1) -EventId FAIL,DEFER | ft Timestamp, EventId, Recipients, RecipientStatus -AutoSize
 ```
@@ -462,7 +598,7 @@ Get-MessageTrackingLog -Start (Get-Date).AddHours(-1) -EventId FAIL,DEFER | ft T
 - Сообщения присутствуют, но ошибок нет, статус `Connecting` или `Active`. Как правило, это нормальный транзит. Дождаться, пока очередь опустеет, и проверить повторно.
 - Очередь не уменьшается длительное время. Проверить доступность следующего узла маршрутизации и состояние коннекторов.
 
-```PowerShell
+```powershell
 Get-SendConnector | ft Name, AddressSpaces, SourceTransportServers, Enabled
 Test-NetConnection SANDBOX-EDGE.bit.local -Port 25
 ```
@@ -490,7 +626,7 @@ Setup.exe /mode:Upgrade /IAcceptExchangeServerLicenseTerms_DiagnosticDataOFF
 
 Перезагрузить сервер после завершения установки CU15, затем выполнить проверки.
 
-```PowerShell
+```powershell
 Get-ExchangeServer | ft Name, ServerRole, AdminDisplayVersion
 Get-Command ExSetup.exe | ForEach-Object { $_.FileVersionInfo.FileVersion }
 Test-ServiceHealth
@@ -513,13 +649,13 @@ Get-Queue | ft Identity, Status, MessageCount, LastError -AutoSize
 - Службы не запущены. Запустить вручную в порядке, указанном в разделе 4.11.
 - Версия не соответствует ожидаемой. Проверить завершение установки по журналу.
 
-```PowerShell
+```powershell
 Get-Content C:\ExchangeSetupLogs\ExchangeSetup.log -Tail 60
 ```
 
 - База данных не смонтирована. Проверить состояние копий и при необходимости смонтировать.
 
-```PowerShell
+```powershell
 Get-MailboxDatabaseCopyStatus | ft DatabaseName, Name, Status
 Mount-Database -Identity DB_HDD_1
 Mount-Database -Identity DB_HDD_2
@@ -527,10 +663,11 @@ Mount-Database -Identity DB_HDD_2
 
 - Найдены сообщения в очередях. Проверить причину задержки.
 
-```PowerShell
+```powershell
 Get-Queue | ft Identity, NextHopDomain, Status, MessageCount, LastError -AutoSize
 ```
 
+> [!IMPORTANT]
 > Переходить к установке SU (раздел 4.9) только после успешного прохождения всех проверок.
 
 ### 4.9. Установка обновления безопасности SU
@@ -550,18 +687,19 @@ Get-Queue | ft Identity, NextHopDomain, Status, MessageCount, LastError -AutoSiz
 
 Проверить версию файлов и состояние служб.
 
-```PowerShell
+```powershell
 Get-Command ExSetup.exe | ForEach-Object { $_.FileVersionInfo.FileVersion }
 Test-ServiceHealth
 ```
 
+> [!NOTE]
 > Ожидается FileVersion вида 15.02.1748.039.
 
 ### 4.10. Проверка версии после установки SU
 
 Проверить фактическую версию файлов Exchange и состояние служб.
 
-```PowerShell
+```powershell
 Get-Command ExSetup.exe | ForEach-Object { $_.FileVersionInfo.FileVersion }
 Get-ExchangeServer | ft Name, ServerRole, AdminDisplayVersion
 Test-ServiceHealth
@@ -581,7 +719,7 @@ Test-ServiceHealth
 
 Дополнительно убедиться, что обновление безопасности зарегистрировано в системе.
 
-```PowerShell
+```powershell
 Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like "*KB5066367*" } | Select-Object DisplayName, DisplayVersion, InstallDate
 ```
 
@@ -591,24 +729,25 @@ Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" -
 
 - FileVersion не равен 15.02.1748.039. Проверить, установлено ли обновление (команда выше). Если записи нет, повторить установку SU. Если запись есть, проверить журнал установки.
 
-```PowerShell
+```powershell
 Get-Content C:\ExchangeSetupLogs\ExchangeSetup.log -Tail 60
 ```
 
 - Службы не запущены. Запустить вручную в порядке, указанном в разделе 4.11.
 - Тест состояния служб показывает ошибку. Проверить журнал приложения.
 
-```PowerShell
+```powershell
 Get-EventLog -LogName Application -Newest 30 | Where-Object { $_.EntryType -eq "Error" } | fl TimeGenerated, Source, Message
 ```
 
+> [!IMPORTANT]
 > Следующий шаг выполнять только при `FileVersion` равном `15.02.1748.039` и успешном тесте состояния служб.
 
 ### 4.11. Запуск служб при необходимости
 
 После установки CU или SU службы могут не запускаться автоматически. Проверить `StartType` и запустить вручную в правильном порядке.
 
-```PowerShell
+```powershell
 Get-Service MSExchangeIS, MSExchangeRPC, MSExchangeServiceHost, MSExchangeDelivery, MSExchangeSubmission, MSExchangeThrottling, MSExchangeMailboxReplication, MSExchangeTransport | ft Name, Status, StartType
 
 'MSExchangeADTopology','MSExchangeServiceHost','MSExchangeIS','MSExchangeRPC','MSExchangeDelivery','MSExchangeSubmission','MSExchangeThrottling','MSExchangeMailboxReplication','MSExchangeTransport','MSExchangeTransportLogSearch','MSExchangeRepl','MSExchangeMailboxAssistants' | ForEach-Object { Set-Service -Name $_ -StartupType Automatic -ErrorAction SilentlyContinue }
@@ -663,14 +802,14 @@ Edge Transport не вводится в домен. Он использует в
 
 До установки Exchange задать первичный DNS-суффикс компьютера: System Properties, Computer Name, Change, More, Primary DNS suffix, значение bit.local. Либо через реестр.
 
-```PowerShell
+```powershell
 HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Domain = bit.local
 HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\NV Domain = bit.local
 ```
 
 Проверить после перезагрузки.
 
-```PowerShell
+```powershell
 hostname
 [System.Net.Dns]::GetHostByName($env:COMPUTERNAME).HostName
 ipconfig /all
@@ -692,7 +831,7 @@ ipconfig /all
 2. Перезагрузить сервер.
 3. Проверить сборку ОС и отсутствие ожидающей перезагрузки.
 
-```PowerShell
+```powershell
 Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion" | Select-Object ProductName, CurrentBuild, UBR, DisplayVersion
 Get-HotFix | Sort-Object InstalledOn -Descending | Select-Object -First 10 | ft HotFixID, InstalledOn, Description
 Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager" -Name PendingFileRenameOperations -ErrorAction SilentlyContinue
@@ -704,7 +843,7 @@ Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\
 
 При наличии значения `PendingFileRenameOperations` перезагрузить сервер и проверить повторно. Если записи остаются (обычно это драйверы печати в путях spool\V4Dirs), удалить свойство с бэкапом ветки реестра.
 
-```PowerShell
+```powershell
 reg export "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager" C:\Backup-SessionManager.reg /y
 Remove-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager" -Name PendingFileRenameOperations -Force
 Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager" -Name PendingFileRenameOperations -ErrorAction SilentlyContinue
@@ -720,13 +859,13 @@ Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager" -Name 
 
 Служба каталогов ADLDS устанавливается компонентом Windows.
 
-```PowerShell
+```powershell
 Install-WindowsFeature ADLDS
 ```
 
 Проверить установленные компоненты и свободное место.
 
-```PowerShell
+```powershell
 Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full" -ErrorAction SilentlyContinue | Select-Object Release, Version
 Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" | Where-Object { $_.DisplayName -like "*Visual C++*" } | Select-Object DisplayName, DisplayVersion | Sort-Object DisplayName | ft -AutoSize
 Get-WindowsFeature ADLDS | ft Name, InstallState
@@ -742,24 +881,26 @@ $freeGB = [math]::Round($d.FreeSpace / 1GB, 2)
 } | Format-List
 ```
 
+> [!NOTE]
 > Ожидается .NET 4.8 или выше, Visual C++ 2012 и 2013, ADLDS в состоянии `Installed`, поле `ДостаточноДляCU` равно `Да`.
 
 #### 5.1.5. Установка роли Edge Transport
 
 Запускать из командной строки от администратора, из каталога с носителем CU15.
 
-```PowerShell
+```powershell
 mode con: cols=200 lines=50
 Setup.exe /mode:Install /Role:EdgeTransport /IAcceptExchangeServerLicenseTerms_DiagnosticDataOFF
 ```
 
+> [!NOTE]
 > По завершении перезагрузить сервер.
 
 #### 5.1.6. Запуск служб
 
 Если службы Edge после установки не запускаются автоматически. Запустить вручную в указанном порядке.
 
-```PowerShell
+```powershell
 Start-Service MSExchangeEdgeCredential
 Start-Sleep -Seconds 15
 Start-Service MSExchangeTransport
@@ -772,7 +913,7 @@ Test-ServiceHealth
 
 Если служба **MSExchangeEdgeCredential** не запускается, проверить имя компьютера, DNS-суффикс и доверие к контроллеру домена, затем перезагрузить сервер и повторить запуск.
 
-```PowerShell
+```powershell
 hostname
 [System.Net.Dns]::GetHostByName($env:COMPUTERNAME).HostName
 nltest /sc_verify:bit.local
@@ -793,7 +934,7 @@ nltest /sc_verify:bit.local
 
 Затем перезагрузить сервер, даже если перезагрузка не запрошена, и запустить службы вручную.
 
-```PowerShell
+```powershell
 Start-Service MSExchangeEdgeCredential
 Start-Sleep -Seconds 15
 Start-Service MSExchangeTransport
@@ -803,20 +944,21 @@ Test-ServiceHealth
 Get-Command ExSetup.exe | ForEach-Object { $_.FileVersionInfo.FileVersion }
 ```
 
+> [!NOTE]
 > Ожидается FileVersion вида 15.02.1748.039 и `RequiredServicesRunning` равное `True`.
 
 #### 5.1.8. Установка сертификата
 
 Импортировать PFX-сертификат в хранилище «Доверенные корневые центры сертификации» локального компьютера: **certlm.msc**, Доверенные корневые центры сертификации, Сертификаты, Импорт, выбрать PFX, указать пароль.
 
-```PowerShell
+```powershell
 Get-ChildItem Cert:\LocalMachine\Root | ft Thumbprint, Subject, NotAfter
 Get-ExchangeCertificate | ft Thumbprint, Subject, CertificateDomains, Services, NotAfter
 ```
 
 Для SMTP Edge и LDAPS на порту 50636 нужен сертификат с корректным именем. Если сертификат содержит только CN без SAN, пересоздать его.
 
-```PowerShell
+```powershell
 $newCert = New-ExchangeCertificate -SubjectName "CN=SANDBOX-EDGE.bit.local" -DomainName SANDBOX-EDGE.bit.local, SANDBOX-EDGE -Services SMTP -PrivateKeyExportable $true -Force
 Enable-ExchangeCertificate -Thumbprint $newCert.Thumbprint -Services SMTP
 Restart-Service ADAM_MSExchange
@@ -825,7 +967,7 @@ Restart-Service MSExchangeTransport
 
 Проверить сертификат на порту 50636 с сервера почтовых ящиков.
 
-```PowerShell
+```powershell
 $tcp = New-Object System.Net.Sockets.TcpClient
 $tcp.Connect("SANDBOX-EDGE.bit.local", 50636)
 $ssl = New-Object System.Net.Security.SslStream($tcp.GetStream(), $false, {$true})
@@ -840,7 +982,7 @@ $tcp.Close()
 
 На Edge сформировать файл подписки.
 
-```PowerShell
+```powershell
 New-EdgeSubscription -FileName "C:\EdgeSubscription.xml"
 ```
 
@@ -848,14 +990,14 @@ New-EdgeSubscription -FileName "C:\EdgeSubscription.xml"
 
 Перенести файл на MAIL-2 и импортировать подписку.
 
-```PowerShell
+```powershell
 New-EdgeSubscription -FileData ([byte[]]$(Get-Content -Path "C:\EdgeSubscription.xml" -Encoding Byte -ReadCount 0)) -Site "Default-First-Site-Name"
 Get-EdgeSubscription | fl Name, Domain
 ```
 
 #### 5.1.10. Запуск и проверка синхронизации
 
-```PowerShell
+```powershell
 Start-EdgeSynchronization
 Start-Sleep -Seconds 60
 Test-EdgeSynchronization -FullCompareMode
@@ -888,13 +1030,13 @@ Test-NetConnection SANDBOX-EDGE.bit.local -Port 50636
 
 1. Перезагрузить EDGE.
 
-```PowerShell
+```powershell
 Restart-Computer -Force
 ```
 
 2. После загрузки запустить службы вручную в указанном порядке, если не запустились.
 
-```PowerShell
+```powershell
 Start-Service MSExchangeEdgeCredential
 Start-Sleep -Seconds 15
 Start-Service MSExchangeTransport
@@ -905,7 +1047,7 @@ Test-ServiceHealth
 
 3. С сервера SANDBOX-MAIL-2 повторить синхронизацию и проверку.
 
-```PowerShell
+```powershell
 Start-EdgeSynchronization
 Start-Sleep -Seconds 60
 Test-EdgeSynchronization -FullCompareMode
@@ -915,7 +1057,7 @@ Test-EdgeSynchronization -FullCompareMode
 
 Если статус остается `NotSynchronized` после перезагрузки, проверить журнал `EdgeSync` на сервере почтовых ящиков.
 
-```PowerShell
+```powershell
 Get-ChildItem "C:\Program Files\Microsoft\Exchange Server\V15\TransportRoles\Logs\EdgeSync" -Recurse -Filter *.log | Sort-Object LastWriteTime -Descending | Select-Object -First 3 | ForEach-Object { $_.FullName; Select-String -Path $_.FullName -Pattern "TransportServer|Error|Failed" | Select-Object -Last 10 }
 ```
 
@@ -928,13 +1070,13 @@ Get-ChildItem "C:\Program Files\Microsoft\Exchange Server\V15\TransportRoles\Log
 
 Установить Exchange DKIM Signer и зарегистрировать транспортный агент поставляемым установщиком.
 
-```PowerShell
+```powershell
 Get-TransportAgent | ft Identity, Enabled, Priority
 ```
 
 Агент Exchange DkimSigner должен быть Enabled равным True и выполняться последним по приоритету, так как подпись формируется по итоговому виду письма.
 
-```PowerShell
+```powershell
 Set-TransportAgent -Identity "Exchange DkimSigner" -Priority 12
 Restart-Service MSExchangeTransport
 Get-TransportAgent | ft Identity, Enabled, Priority
@@ -965,7 +1107,7 @@ relaxed/relaxed выбрана как наиболее совместимый р
 4. Указать пути к файлам ключей в каталоге keys и при необходимости список подписываемых заголовков, например from, subject, to, date, message-id.
 5. Сохранить конфигурацию и перезапустить транспорт.
 
-```PowerShell
+```powershell
 Restart-Service MSExchangeTransport
 Start-Sleep -Seconds 10
 Get-Service MSExchangeTransport | ft Name, Status
@@ -977,7 +1119,7 @@ Get-TransportAgent | ft Identity, Enabled, Priority
 - **Сценарий 1.**  
     Импорт ключей из резервной копии. Публичная DNS-запись mail._domainkey.cmdlets.ru не меняется.
 
-```PowerShell
+```powershell
 $keyPath = "C:\Program Files\Exchange DKIM Signer\keys"
 New-Item -Path $keyPath -ItemType Directory -Force
 Get-ChildItem $keyPath | ft Name, Length, LastWriteTime
@@ -992,7 +1134,7 @@ Restart-Service MSExchangeTransport
     Скопировать публичный ключ и заменить TXT-запись mail._domainkey.cmdlets.ru в формате v=DKIM1; k=rsa; p=<публичный ключ в Base64>.
     Согласовать изменение с ответственными за DNS и учитывать TTL.
 
-```PowerShell
+```powershell
 Resolve-DnsName mail._domainkey.cmdlets.ru -Type TXT
 Restart-Service MSExchangeTransport
 ```
@@ -1001,7 +1143,7 @@ Restart-Service MSExchangeTransport
 
 #### 5.1.12. Проверка работоспособности
 
-```PowerShell
+```powershell
 Get-TransportAgent | ft Identity, Enabled, Priority
 Send-MailMessage -To "<внешний-адрес>" -From "<внутренний-адрес>" -Subject "Test outbound" -Body "Test" -Encoding UTF8 -SmtpServer SANDBOX-MAIL-2
 Start-Sleep -Seconds 20
@@ -1013,13 +1155,13 @@ Get-Queue | ft Identity, NextHopDomain, Status, MessageCount, LastError -AutoSiz
 
 Входящая почта: отправить письмо с внешнего адреса на внутренний ящик и проверить доставку.
 
-```PowerShell
+```powershell
 Get-MessageTrackingLog -Start (Get-Date).AddMinutes(-10) -EventId DELIVER | ft Timestamp, EventId, Sender, Recipients, MessageSubject -AutoSize
 ```
 
 Проверка подписи DKIM.
 
-```PowerShell
+```powershell
 Send-MailMessage -To "check-auth@verifier.port25.com" -From "<внутренний-адрес>" -Subject "DKIM check" -Body "DKIM test" -SmtpServer SANDBOX-MAIL-2
 ```
 
@@ -1039,7 +1181,7 @@ Send-MailMessage -To "check-auth@verifier.port25.com" -From "<внутренни
 2. Перезагрузить сервер.
 3. Проверить сборку ОС и отсутствие ожидающей перезагрузки.
 
-```PowerShell
+```powershell
 Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion" | Select-Object ProductName, CurrentBuild, UBR, DisplayVersion
 Get-HotFix | Sort-Object InstalledOn -Descending | Select-Object -First 10 | ft HotFixID, InstalledOn, Description
 Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager" -Name PendingFileRenameOperations -ErrorAction SilentlyContinue
@@ -1049,14 +1191,14 @@ Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\
 При наличии значения `PendingFileRenameOperations` перезагрузить сервер и проверить повторно.
 Если записи остаются, удалить свойство с бэкапом ветки реестра.
 
-```PowerShell
+```powershell
 reg export "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager" C:\Backup-SessionManager.reg /y
 Remove-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager" -Name PendingFileRenameOperations -Force
 ```
 
 #### 5.2.2. Проверка состояния перед обновлением
 
-```PowerShell
+```powershell
 Get-ExchangeServer | ft Name, ServerRole, AdminDisplayVersion
 Test-ServiceHealth
 Get-Service MSExchangeEdgeCredential, MSExchangeTransport, MSExchangeTransportLogSearch, ADAM_MSExchange | ft Name, Status
@@ -1066,7 +1208,7 @@ Get-Service MSExchangeEdgeCredential, MSExchangeTransport, MSExchangeTransportLo
 
 Если службы остановлены, запустить их в порядке: **EdgeCredential**, **Transport**, **TransportLogSearch**, затем перезагрузить сервер и проверить повторно.
 
-```PowerShell
+```powershell
 Start-Service MSExchangeEdgeCredential
 Start-Sleep -Seconds 15
 Start-Service MSExchangeTransport
@@ -1093,7 +1235,7 @@ Setup.exe /mode:Upgrade /IAcceptExchangeServerLicenseTerms_DiagnosticDataOFF
 
 Если службы после обновления не запускаются автоматически.
 
-```PowerShell
+```powershell
 Start-Service MSExchangeEdgeCredential
 Start-Sleep -Seconds 15
 Start-Service MSExchangeTransport
@@ -1119,13 +1261,13 @@ Test-ServiceHealth
 
 Проверить состояние служб.
 
-```PowerShell
+```powershell
 Test-ServiceHealth
 ```
 
 Если службы не запущены, то запустить их вручную.
 
-```PowerShell
+```powershell
 Start-Service MSExchangeEdgeCredential
 Start-Sleep -Seconds 15
 Start-Service MSExchangeTransport
@@ -1136,7 +1278,7 @@ Test-ServiceHealth
 
 #### 5.2.6. Проверка версии
 
-```PowerShell
+```powershell
 Get-Command ExSetup.exe | ForEach-Object { $_.FileVersionInfo.FileVersion }
 Get-ExchangeServer | ft Name, ServerRole, AdminDisplayVersion
 Get-Process EdgeTransport -ErrorAction SilentlyContinue | ft Id, StartTime, CPU
@@ -1152,7 +1294,7 @@ Get-Process EdgeTransport -ErrorAction SilentlyContinue | ft Id, StartTime, CPU
 
 Проверить процесс и журнал.
 
-```PowerShell
+```powershell
 Get-Process EdgeTransport -ErrorAction SilentlyContinue | ft Id, StartTime, CPU
 Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='MSExchangeTransport'} -MaxEvents 30 -ErrorAction SilentlyContinue | fl TimeCreated, LevelDisplayName, Message
 Get-Service MSExchangeTransport | ft Name, Status, StartType
@@ -1164,7 +1306,7 @@ Get-Service MSExchangeTransport | ft Name, Status, StartType
 
 Значение serialNumber объекта EDGE в AD при обновлении не изменяется автоматически, его задают вручную по образцу сервера почтовых ящиков.
 
-```PowerShell
+```powershell
 $dnEdge = "CN=SANDBOX-EDGE,CN=Servers,CN=Exchange Administrative Group (FYDIBOHF23SPDLT),CN=Administrative Groups,CN=BitOrg,CN=Microsoft Exchange,CN=Services,CN=Configuration,DC=bit,DC=local"
 $dnM2 = "CN=SANDBOX-MAIL-2,CN=Servers,CN=Exchange Administrative Group (FYDIBOHF23SPDLT),CN=Administrative Groups,CN=BitOrg,CN=Microsoft Exchange,CN=Services,CN=Configuration,DC=bit,DC=local"
 # Бэкап текущего
@@ -1178,7 +1320,7 @@ Get-ADObject -Identity $dnEdge -Properties serialNumber | fl serialNumber
 
 #### 5.2.8. Проверка подписки и синхронизации
 
-```PowerShell
+```powershell
 Get-EdgeSubscription | fl Name, Domain, IsValid
 Start-EdgeSynchronization
 Start-Sleep -Seconds 60
@@ -1222,11 +1364,11 @@ Get-SendConnector | ft Name, AddressSpaces, SourceTransportServers, Enabled
 - [ ] DKIM Signer установлен, агент Enabled и имеет последний приоритет
 - [ ] Исходящая и входящая почта доставляются, DKIM pass
 
-## 6. Этап 3. Проверка почты до восстановления MAIL-1
+## 6. Этап 3. Проверка почты до восстановления SANDBOX-MAIL-1
 
 ### 6.1. Проверка EdgeSync
 
-```PowerShell
+```powershell
 Get-EdgeSubscription | fl Name, Domain, IsValid
 Start-EdgeSynchronization
 Start-Sleep -Seconds 60
@@ -1240,19 +1382,19 @@ Get-SendConnector | ft Name, AddressSpaces, SourceTransportServers, Enabled
 
 Если `CredentialRecords` равно 0 и в журнале ошибка о неверных учетных данных, подписку пересоздать.
 
-```PowerShell
+```powershell
 Remove-EdgeSubscription -Identity SANDBOX-EDGE -Confirm:$false
 ```
 
 На EDGE сформировать файл подписки.
 
-```PowerShell
+```powershell
 New-EdgeSubscription -FileName "C:\EdgeSubscription.xml"
 ```
 
 Импортировать файл на MAIL-2.
 
-```PowerShell
+```powershell
 New-EdgeSubscription -FileData ([byte[]]$(Get-Content -Path "C:\EdgeSubscription.xml" -Encoding Byte -ReadCount 0)) -Site "Default-First-Site-Name"
 ```
 > [!IMPORTANT]
@@ -1262,7 +1404,7 @@ New-EdgeSubscription -FileData ([byte[]]$(Get-Content -Path "C:\EdgeSubscription
 
 Агент подписи DKIM должен выполняться последним, иначе подпись может нарушаться последующими агентами транспорта.
 
-```PowerShell
+```powershell
 Get-TransportAgent | ft Identity, Enabled, Priority
 Set-TransportAgent -Identity "Exchange DkimSigner" -Priority 12
 Restart-Service MSExchangeTransport
@@ -1271,7 +1413,7 @@ Get-TransportAgent | ft Identity, Enabled, Priority
 
 Если командлет недоступен на подписанном EDGE, использовать повторное включение агента, при котором он перемещается в конец списка.
 
-```PowerShell
+```powershell
 Disable-TransportAgent -Identity "Exchange DkimSigner" -Confirm:$false
 Enable-TransportAgent -Identity "Exchange DkimSigner"
 Restart-Service MSExchangeTransport
@@ -1279,19 +1421,19 @@ Restart-Service MSExchangeTransport
 
 ### 6.3. Тест почты и подписи
 
-```PowerShell
+```powershell
 Send-MailMessage -To "<внешний-адрес>" -From "<внутренний-адрес>" -Subject "Post CU15" -Body "Test" -SmtpServer SANDBOX-MAIL-2
 Get-MessageTrackingLog -Start (Get-Date).AddMinutes(-5) | ft Timestamp, EventId, Recipients, MessageSubject, RecipientStatus
 Get-Queue | ft Identity, NextHopDomain, Status, MessageCount, LastError -AutoSize
 ```
 
-```PowerShell
+```powershell
 Send-MailMessage -To "check-auth@verifier.port25.com" -From "<внутренний-адрес>" -Subject "DKIM check" -Body "DKIM test" -SmtpServer SANDBOX-MAIL-2
 ```
 
 Ожидается SPF pass и DKIM pass. Результат iprev fail при внешнем адресе провайдера считается допустимым и устраняется настройкой PTR на стороне провайдера.
 
-## 7. Этап 4. Восстановление MAIL-1 на CU15
+## 7. Этап 4. Восстановление SANDBOX-MAIL-1 на CU15
 
 ### 7.1. Требования к восстанавливаемой машине
 
@@ -1306,7 +1448,7 @@ Send-MailMessage -To "check-auth@verifier.port25.com" -From "<внутренни
 
 | Параметр | Требование |
 |---|---|
-| Имя компьютера | Совпадает с прежним (SANDBOX-MAIL-1) |
+| Имя компьютера | Совпадает с прежним (SANDBOX-SANDBOX-MAIL-1) |
 | Домен и сайт AD | Те же, что были (bit.local, Default-First-Site-Name) |
 | Версия и редакция ОС | Та же или поддерживаемая (Windows Server 2019 Standard x64) |
 | Разрядность | x64 |
@@ -1322,7 +1464,7 @@ Send-MailMessage -To "check-auth@verifier.port25.com" -From "<внутренни
 
 Проверить ресурсы и разметку перед установкой.
 
-```PowerShell
+```powershell
 hostname
 [System.Net.Dns]::GetHostByName($env:COMPUTERNAME).HostName
 Get-CimInstance Win32_ComputerSystem | Select-Object Name, NumberOfProcessors, NumberOfLogicalProcessors, @{n='RAM_GB';e={[math]::Round($_.TotalPhysicalMemory/1GB,1)}}
@@ -1346,7 +1488,7 @@ Get-Partition | Select-Object DiskNumber, PartitionNumber, DriveLetter, @{n='Siz
 
 После перезагрузки проверить сборку ОС и отсутствие ожидающей перезагрузки.
 
-```PowerShell
+```powershell
 Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion" | Select-Object ProductName, CurrentBuild, UBR, DisplayVersion
 Get-HotFix | Sort-Object InstalledOn -Descending | Select-Object -First 10 | ft HotFixID, InstalledOn, Description
 Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager" -Name PendingFileRenameOperations -ErrorAction SilentlyContinue
@@ -1370,13 +1512,13 @@ Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\
 
 - Значение PendingFileRenameOperations присутствует. Перезагрузить сервер и проверить повторно.
 
-```PowerShell
+```powershell
 Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager" -Name PendingFileRenameOperations -ErrorAction SilentlyContinue
 ```
 
 - Записи остаются и после перезагрузки. Как правило, это файлы драйверов печати в путях spool\V4Dirs. Удалить свойство с предварительным бэкапом ветки реестра.
 
-```PowerShell
+```powershell
 reg export "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager" C:\Backup-SessionManager.reg /y
 Remove-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager" -Name PendingFileRenameOperations -Force
 Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager" -Name PendingFileRenameOperations -ErrorAction SilentlyContinue
@@ -1388,7 +1530,7 @@ Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager" -Name 
 
 ### 7.3. Проверка имени, FQDN и доверия
 
-```PowerShell
+```powershell
 hostname
 [System.Net.Dns]::GetHostByName($env:COMPUTERNAME).HostName
 nltest /sc_verify:bit.local
@@ -1397,7 +1539,7 @@ Test-NetConnection sandbox-dc.bit.local -Port 389
 
 При ошибке доверия восстановить без вывода из домена.
 
-```PowerShell
+```powershell
 Reset-ComputerMachinePassword -Server sandbox-dc.bit.local -Credential (Get-Credential)
 nltest /sc_verify:bit.local
 ```
@@ -1410,7 +1552,7 @@ Watermark записывается Setup при незавершенной ус�
 
 Проверить watermark по всем ролям.
 
-```PowerShell
+```powershell
 Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\ExchangeServer\V15\HubTransportRole" -ErrorAction SilentlyContinue | fl Watermark
 Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\ExchangeServer\V15\ClientAccessRole" -ErrorAction SilentlyContinue | fl Watermark
 Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\ExchangeServer\V15\BridgeheadRole" -ErrorAction SilentlyContinue | fl Watermark
@@ -1418,7 +1560,7 @@ Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\ExchangeServer\V15\BridgeheadRole" -E
 
 Снять найденные watermark. Использовать подготовленный скрипт **C:\Fix-ExchangeRecoverWatermark.ps1**, либо выполнить эквивалентные команды вручную.
 
-```PowerShell
+```powershell
 reg export "HKLM\SOFTWARE\Microsoft\ExchangeServer\V15\HubTransportRole" C:\Backup-HubTransportRole.reg /y
 Remove-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\ExchangeServer\V15\HubTransportRole" -Name "Watermark" -Force
 reg export "HKLM\SOFTWARE\Microsoft\ExchangeServer\V15\ClientAccessRole" C:\Backup-ClientAccessRole.reg /y
@@ -1431,7 +1573,7 @@ Remove-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\ExchangeServer\V15\Bridgehea
 
 Проверить, что значения сняты.
 
-```PowerShell
+```powershell
 Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\ExchangeServer\V15\HubTransportRole" -ErrorAction SilentlyContinue | fl Watermark, UnpackedVersion, Action
 ```
 
@@ -1440,7 +1582,7 @@ Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\ExchangeServer\V15\HubTransportRole" 
 
 Папку данных **Search Foundation** удалить с бэкапом.
 
-```PowerShell
+```powershell
 $data = "C:\Program Files\Microsoft\Exchange Server\V15\Bin\Search\Ceres\HostController\Data"
 if (Test-Path $data) {
     $backup = "C:\CeresDataBackup-$(Get-Date -Format yyyyMMdd-HHmmss)"
@@ -1452,11 +1594,11 @@ Test-Path $data
 
 ### 7.5. Подготовка объекта сервера в AD
 
-```PowerShell
-$dnM1 = "CN=SANDBOX-MAIL-1,CN=Servers,CN=Exchange Administrative Group (FYDIBOHF23SPDLT),CN=Administrative Groups,CN=BitOrg,CN=Microsoft Exchange,CN=Services,CN=Configuration,DC=bit,DC=local"
+```powershell
+$dnM1 = "CN=SANDBOX-SANDBOX-MAIL-1,CN=Servers,CN=Exchange Administrative Group (FYDIBOHF23SPDLT),CN=Administrative Groups,CN=BitOrg,CN=Microsoft Exchange,CN=Services,CN=Configuration,DC=bit,DC=local"
 $dnM2 = "CN=SANDBOX-MAIL-2,CN=Servers,CN=Exchange Administrative Group (FYDIBOHF23SPDLT),CN=Administrative Groups,CN=BitOrg,CN=Microsoft Exchange,CN=Services,CN=Configuration,DC=bit,DC=local"
 # Бэкап текущего
-(Get-ADObject -Identity $dnM1 -Properties serialNumber).serialNumber | Out-File C:\Backup-serialNumber-MAIL-1.txt
+(Get-ADObject -Identity $dnM1 -Properties serialNumber).serialNumber | Out-File C:\Backup-serialNumber-SANDBOX-MAIL-1.txt
 # Вписать по эталону MAIL-2
 $sn = (Get-ADObject -Identity $dnM2 -Properties serialNumber).serialNumber
 Set-ADObject -Identity $dnM1 -Replace @{ serialNumber = "$($sn)" }
@@ -1468,10 +1610,10 @@ Get-ADObject -Identity $dnM1 -Properties serialNumber, msExchCurrentServerRoles,
 
 ### 7.6. Повторная проверка DAG
 
-Перед восстановлением убедиться, что MAIL-1 не числится в DAG и копий баз на нем нет.
+Перед восстановлением убедиться, что SANDBOX-MAIL-1 не числится в DAG и копий баз на нем нет.
 Если после отката снапшота контроллера домена состояние вернулось, повторить процедуру из раздела 3.
 
-```PowerShell
+```powershell
 Get-DatabaseAvailabilityGroup DAG01 | fl Name, Servers
 Get-ClusterNode | ft Name, State
 Get-MailboxDatabase -Status | ft Name, Servers
@@ -1481,11 +1623,11 @@ Get-MailboxDatabase -Status | ft Name, Servers
 
 Где выполнять: на MAIL-2, в Exchange Management Shell.
 
-Это обязательный шаг. При наличии подписки EDGE установка на MAIL-1 завершается ошибкой о внутреннем сертификате транспорта: Setup исправляет сертификат в AD, но выбрасывает исключение, так как Edge после этого требует переподписки. Пока подписка существует, ошибка повторяется на каждой попытке.
+Это обязательный шаг. При наличии подписки EDGE установка на SANDBOX-MAIL-1 завершается ошибкой о внутреннем сертификате транспорта: Setup исправляет сертификат в AD, но выбрасывает исключение, так как Edge после этого требует переподписки. Пока подписка существует, ошибка повторяется на каждой попытке.
 
 Проверить и снять подписку.
 
-```PowerShell
+```powershell
 Get-EdgeSubscription | fl Name, Domain
 Remove-EdgeSubscription -Identity SANDBOX-EDGE -Confirm:$false
 Get-EdgeSubscription
@@ -1498,7 +1640,7 @@ Get-EdgeSubscription
 - служба EdgeSync на серверах почтовых ящиков перестает синхронизировать конфигурацию;
 - коннекторы EdgeSync удаляются;
 - внешняя почта через Edge продолжает идти, так как Edge уже получил конфигурацию ранее;
-- после восстановления MAIL-1 подписка создается заново по разделу 8.1.
+- после восстановления SANDBOX-MAIL-1 подписка создается заново по разделу 8.1.
 
 ### 7.8. Запуск восстановления 
 
@@ -1514,11 +1656,11 @@ Setup.exe /m:RecoverServer /IAcceptExchangeServerLicenseTerms_DiagnosticDataOFF
 
 ### 7.9. Проверка после установки
 
-Где выполнять: на MAIL-1.
+Где выполнять: на SANDBOX-MAIL-1.
 
 Перезагрузить сервер после завершения установки, затем выполнить проверки.
 
-```PowerShell
+```powershell
 Get-ExchangeServer | ft Name, ServerRole, AdminDisplayVersion
 Get-Command ExSetup.exe | ForEach-Object { $_.FileVersionInfo.FileVersion }
 Test-ServiceHealth
@@ -1533,11 +1675,11 @@ Get-Service MSExchangeIS, MSExchangeRPC, MSExchangeTransport, MSExchangeRepl | f
 |---|---|
 | AdminDisplayVersion | 15.2 (Build 1748.10) |
 | FileVersion | 15.02.1748.010 |
-| Get-MailboxServer | в списке присутствует SANDBOX-MAIL-1 |
+| Get-MailboxServer | в списке присутствует SANDBOX-SANDBOX-MAIL-1 |
 | Get-MailboxDatabase | базы смонтированы на MAIL-2 |
 | MSExchangeIS, MSExchangeRPC, MSExchangeTransport, MSExchangeRepl | Running |
 
-Отсутствие копий баз на MAIL-1 на этом этапе ожидаемо: копии удалены перед восстановлением и добавляются заново в разделе 8.4. Базы обслуживаются MAIL-2.
+Отсутствие копий баз на SANDBOX-MAIL-1 на этом этапе ожидаемо: копии удалены перед восстановлением и добавляются заново в разделе 8.4. Базы обслуживаются MAIL-2.
 
 Особенность на этом этапе: в `Test-ServiceHealth` роль транспортного сервера-концентратора может показывать `RequiredServicesRunning` равное `False` из-за остановленной службы **MSExchangeEdgeSync**.
 Это ожидаемо, так как подписка EDGE снята перед восстановлением. Служба запустится после переподписки EDGE в разделе 8.1. Остальные роли должны показывать True.
@@ -1546,25 +1688,26 @@ Get-Service MSExchangeIS, MSExchangeRPC, MSExchangeTransport, MSExchangeRepl | f
 
 - Службы не запущены или `RequiredServicesRunning` равно `False` по другим причинам. Запустить службы вручную по разделу 7.11 и проверить повторно.
 
-```PowerShell
+```powershell
 Test-ServiceHealth
 Get-Service MSExchangeIS, MSExchangeRPC, MSExchangeServiceHost, MSExchangeDelivery, MSExchangeSubmission, MSExchangeThrottling, MSExchangeMailboxReplication, MSExchangeTransport | ft Name, Status, StartType
 ```
 
 - Версия не соответствует ожидаемой. Проверить завершение установки по журналу.
 
-```PowerShell
+```powershell
 Get-Content C:\ExchangeSetupLogs\ExchangeSetup.log -Tail 60
 ```
 
 - Базы данных не смонтированы на MAIL-2. Проверить состояние копий на MAIL-2 и при необходимости смонтировать.
 
-```PowerShell
+```powershell
 Get-MailboxDatabaseCopyStatus | ft DatabaseName, Name, Status
 Mount-Database -Identity DB_HDD_1 -ErrorAction SilentlyContinue
 Mount-Database -Identity DB_HDD_2 -ErrorAction SilentlyContinue
 ```
 
+> [!IMPORTANT]
 > Переходить к установке SU (раздел 7.10) только после успешного прохождения всех проверок.
 
 ### 7.10. Установка SU
@@ -1584,16 +1727,17 @@ Mount-Database -Identity DB_HDD_2 -ErrorAction SilentlyContinue
 
 Проверить версию файлов и состояние служб.
 
-```PowerShell
+```powershell
 Get-Command ExSetup.exe | ForEach-Object { $_.FileVersionInfo.FileVersion }
 Test-ServiceHealth
 ```
 
+> [!NOTE]
 > Ожидается FileVersion вида 15.02.1748.039.
 
 ### 7.11. Запуск служб после установки
 
-Где выполнять: на MAIL-1.
+Где выполнять: на SANDBOX-MAIL-1.
 
 После установки CU или SU службы Exchange могут оставаться остановленными, а тип запуска — измененным. 
 Это штатное поведение установщика. Службы запускаются вручную в строгом порядке, так как часть из них зависит от других:
@@ -1601,7 +1745,7 @@ Test-ServiceHealth
 
 #### 7.11.1. Зафиксировать текущее состояние
 
-```PowerShell
+```powershell
 Get-Service MSExchangeIS, MSExchangeRPC, MSExchangeServiceHost, MSExchangeDelivery, MSExchangeSubmission, MSExchangeThrottling, MSExchangeMailboxReplication, MSExchangeTransport, MSExchangeTransportLogSearch, MSExchangeEdgeSync | ft Name, Status, StartType
 ```
 
@@ -1609,16 +1753,17 @@ Get-Service MSExchangeIS, MSExchangeRPC, MSExchangeServiceHost, MSExchangeDelive
 
 #### 7.11.2. Установить автоматический тип запуска
 
-```PowerShell
+```powershell
 'MSExchangeADTopology','MSExchangeServiceHost','MSExchangeIS','MSExchangeRPC','MSExchangeDelivery','MSExchangeSubmission','MSExchangeThrottling','MSExchangeMailboxReplication','MSExchangeTransport','MSExchangeTransportLogSearch','MSExchangeRepl','MSExchangeMailboxAssistants' | ForEach-Object { Set-Service -Name $_ -StartupType Automatic -ErrorAction SilentlyContinue }
 ```
 
 Команда не выдает ошибок для отсутствующих служб. После выполнения проверить тип запуска.
 
-```PowerShell
+```powershell
 Get-Service MSExchangeADTopology, MSExchangeServiceHost, MSExchangeIS, MSExchangeRPC, MSExchangeTransport | ft Name, Status, StartType
 ```
 
+> [!NOTE]
 > Ожидается `Automatic` для всех перечисленных служб.
 
 #### 7.11.3. Запустить службы в требуемом порядке
@@ -1648,7 +1793,7 @@ Get-Service MSExchangeADTopology, MSExchangeServiceHost, MSExchangeIS, MSExchang
 
 Запустить службы в указанном порядке. Скрипт пропускает уже работающие службы и отсутствующие компоненты, выводит результат по каждой службе.
 
-```PowerShell
+```powershell
 $order = @(
     'IISAdmin',
     'W3SVC',
@@ -1692,7 +1837,7 @@ foreach ($name in $order) {
 
 Проверить состояние всех служб и тест состояния ролей.
 
-```PowerShell
+```powershell
 Get-Service IISAdmin, W3SVC, WinRM, MSExchangeADTopology, MSExchangeServiceHost, MSExchangeIS, MSExchangeRPC, MSExchangeRepl, MSExchangeMailboxAssistants, MSExchangeTransport, MSExchangeTransportLogSearch, MSExchangeSubmission, MSExchangeDelivery, MSExchangeThrottling, MSExchangeMailboxReplication | ft Name, Status
 Test-ServiceHealth
 ```
@@ -1701,26 +1846,27 @@ Test-ServiceHealth
 
 Служба MSExchangeEdgeSync запускается отдельно, так как зависит от наличия подписки EDGE.
 
-```PowerShell
+```powershell
 Start-Service MSExchangeEdgeSync -ErrorAction SilentlyContinue
 Get-Service MSExchangeEdgeSync | ft Name, Status, StartType
 Test-ServiceHealth
 ```
 
+> [!NOTE]
 > Служба `MSExchangeEdgeSync` не запустится, пока подписка EDGE не создана. Это ожидаемо: служба поднимется после переподписки EDGE в разделе 8.1. Остальные службы должны быть в состоянии `Running`.
 
 #### 7.11.4. Действия, если служба не запускается
 
 PowerShell-командлет Start-Service не показывает причину отказа. Для получения текста ошибки использовать net start из командной строки.
 
-```PowerShell
+```powershell
 net start MSExchangeIS
 net start MSExchangeTransport
 ```
 
 Проверить журнал приложения.
 
-```PowerShell
+```powershell
 Get-EventLog -LogName Application -Newest 40 | Where-Object { $_.EntryType -eq "Error" } | fl TimeGenerated, Source, Message
 ```
 
@@ -1735,7 +1881,7 @@ Get-EventLog -LogName Application -Newest 40 | Where-Object { $_.EntryType -eq "
 
 Проверить FQDN и доверие.
 
-```PowerShell
+```powershell
 hostname
 [System.Net.Dns]::GetHostByName($env:COMPUTERNAME).HostName
 nltest /sc_verify:bit.local
@@ -1743,31 +1889,32 @@ nltest /sc_verify:bit.local
 
 При необходимости перезагрузить сервер и повторить запуск служб.
 
-```PowerShell
+```powershell
 Restart-Computer -Force
 ```
 
+> [!IMPORTANT]
 > Переходить к проверке Extended Protection (раздел 7.12) только при запущенных службах ролей почтовых ящиков и клиентского доступа.
 
 ### 7.12. Проверка Extended Protection
 
 Значения должны совпадать с MAIL-2.
 
-```PowerShell
-Get-OWAVirtualDirectory -Server SANDBOX-MAIL-1 | ft Name, ExtendedProtectionTokenChecking
-Get-ECPVirtualDirectory -Server SANDBOX-MAIL-1 | ft Name, ExtendedProtectionTokenChecking
-Get-MapiVirtualDirectory -Server SANDBOX-MAIL-1 | ft Name, ExtendedProtectionTokenChecking
-Get-WebServicesVirtualDirectory -Server SANDBOX-MAIL-1 | ft Name, ExtendedProtectionTokenChecking
-Get-OABVirtualDirectory -Server SANDBOX-MAIL-1 | ft Name, ExtendedProtectionTokenChecking
-Get-ActiveSyncVirtualDirectory -Server SANDBOX-MAIL-1 | ft Name, ExtendedProtectionTokenChecking
-Get-PowerShellVirtualDirectory -Server SANDBOX-MAIL-1 | ft Name, ExtendedProtectionTokenChecking
+```powershell
+Get-OWAVirtualDirectory -Server SANDBOX-SANDBOX-MAIL-1 | ft Name, ExtendedProtectionTokenChecking
+Get-ECPVirtualDirectory -Server SANDBOX-SANDBOX-MAIL-1 | ft Name, ExtendedProtectionTokenChecking
+Get-MapiVirtualDirectory -Server SANDBOX-SANDBOX-MAIL-1 | ft Name, ExtendedProtectionTokenChecking
+Get-WebServicesVirtualDirectory -Server SANDBOX-SANDBOX-MAIL-1 | ft Name, ExtendedProtectionTokenChecking
+Get-OABVirtualDirectory -Server SANDBOX-SANDBOX-MAIL-1 | ft Name, ExtendedProtectionTokenChecking
+Get-ActiveSyncVirtualDirectory -Server SANDBOX-SANDBOX-MAIL-1 | ft Name, ExtendedProtectionTokenChecking
+Get-PowerShellVirtualDirectory -Server SANDBOX-SANDBOX-MAIL-1 | ft Name, ExtendedProtectionTokenChecking
 ```
 
 ## 8. Этап 5. Переподписка EDGE, DAG, копии и распределение активных баз
 
 Перед операциями с DAG и копиями баз определить сервер `PrimaryActiveManager` и выполнять команды на нем.
 
-```PowerShell
+```powershell
 Get-DatabaseAvailabilityGroup DAG01 -Status | fl Name, Servers, OperationalServers, PrimaryActiveManager
 ```
 
@@ -1778,20 +1925,20 @@ Get-DatabaseAvailabilityGroup DAG01 -Status | fl Name, Servers, OperationalServe
 
 На EDGE сформировать файл подписки.
 
-```PowerShell
+```powershell
 New-EdgeSubscription -FileName "C:\EdgeSubscription.xml"
 ```
 
 Перенести файл на MAIL-2 и импортировать подписку.
 
-```PowerShell
+```powershell
 New-EdgeSubscription -FileData ([byte[]]$(Get-Content -Path "C:\EdgeSubscription.xml" -Encoding Byte -ReadCount 0)) -Site "Default-First-Site-Name"
 Get-EdgeSubscription | fl Name, Domain, IsValid
 ```
 
 Перезагрузить EDGE, после загрузки запустить службы вручную.
 
-```PowerShell
+```powershell
 Start-Service MSExchangeEdgeCredential
 Start-Sleep -Seconds 15
 Start-Service MSExchangeTransport
@@ -1802,7 +1949,7 @@ Test-ServiceHealth
 
 Запустить EdgeSync и выполнить синхронизацию.
 
-```PowerShell
+```powershell
 Start-Service MSExchangeEdgeSync
 Start-EdgeSynchronization
 Start-Sleep -Seconds 60
@@ -1810,25 +1957,27 @@ Test-EdgeSynchronization -FullCompareMode
 Get-SendConnector | ft Name, AddressSpaces, SourceTransportServers, Enabled
 ```
 
-### 8.2. Ввод MAIL-1 в DAG
+### 8.2. Ввод SANDBOX-MAIL-1 в DAG
 
-```PowerShell
-Add-DatabaseAvailabilityGroupServer -Identity DAG01 -MailboxServer SANDBOX-MAIL-1
+```powershell
+Add-DatabaseAvailabilityGroupServer -Identity DAG01 -MailboxServer SANDBOX-SANDBOX-MAIL-1
 Get-ClusterNode | ft Name, State
 Get-DatabaseAvailabilityGroup DAG01 -Status | fl Servers, OperationalServers, PrimaryActiveManager
 ```
 
+> [!NOTE]
 > Предупреждения о необходимости перезапуска службы банка данных являются информационными и не требуют немедленных действий.
 
 ### 8.3. Проверка состояния DAG
 
-```PowerShell
+```powershell
 Get-DatabaseAvailabilityGroup DAG01 -Status | fl Name, Servers, OperationalServers, PrimaryActiveManager
 Test-ReplicationHealth
 ```
 
 Test-ReplicationHealth выполняется отдельно на каждом сервере DAG. Ожидается, что все проверки пройдены, включая ClusterService, ReplayService, ActiveManager, QuorumGroup, FileShareQuorum, DatabaseRedundancy, DatabaseAvailability, DBCopySuspended, DBCopyFailed, DBLogCopyKeepingUp, DBLogReplayKeepingUp.
 
+> [!IMPORTANT]
 > Если какая-либо проверка не пройдена, анализировать именно ее результат, а не значения пустых полей командлета.
 
 ### 8.4. Добавление копий баз данных
@@ -1838,14 +1987,14 @@ Test-ReplicationHealth выполняется отдельно на каждом
 
 Сначала DB_HDD_1 до завершения.
 
-```PowerShell
-Add-MailboxDatabaseCopy -Identity DB_HDD_1 -MailboxServer SANDBOX-MAIL-1
+```powershell
+Add-MailboxDatabaseCopy -Identity DB_HDD_1 -MailboxServer SANDBOX-SANDBOX-MAIL-1
 ```
 Мониторинг копирования DB_HDD_1.
 
-```PowerShell
+```powershell
 while ($true) {
-    $x = Get-MailboxDatabaseCopyStatus -Identity 'DB_HDD_1\SANDBOX-MAIL-1'
+    $x = Get-MailboxDatabaseCopyStatus -Identity 'DB_HDD_1\SANDBOX-SANDBOX-MAIL-1'
     '{0:HH:mm:ss}  {1,-16} copy={2,4}  replay={3,3}  last={4:HH:mm:ss}  write={5:N0}ms' -f `
         (Get-Date), $x.Status, $x.CopyQueueLength, $x.ReplayQueueLength, `
         $x.LastCopiedLogTime, $x.RecentDiskWriteLatencyMs
@@ -1854,15 +2003,15 @@ while ($true) {
 ```
 
 Когда статус стантет Healthy, выполнить DB_HDD_2.
-```PowerShell
-Add-MailboxDatabaseCopy -Identity DB_HDD_2 -MailboxServer SANDBOX-MAIL-1
+```powershell
+Add-MailboxDatabaseCopy -Identity DB_HDD_2 -MailboxServer SANDBOX-SANDBOX-MAIL-1
 ```
 
 Мониторинг копирования DB_HDD_2.
 
-```PowerShell
+```powershell
 while ($true) {
-    $x = Get-MailboxDatabaseCopyStatus -Identity 'DB_HDD_2\SANDBOX-MAIL-1'
+    $x = Get-MailboxDatabaseCopyStatus -Identity 'DB_HDD_2\SANDBOX-SANDBOX-MAIL-1'
     '{0:HH:mm:ss}  {1,-16} copy={2,4}  replay={3,3}  last={4:HH:mm:ss}  write={5:N0}ms' -f `
         (Get-Date), $x.Status, $x.CopyQueueLength, $x.ReplayQueueLength, `
         $x.LastCopiedLogTime, $x.RecentDiskWriteLatencyMs
@@ -1876,18 +2025,18 @@ while ($true) {
 Если копия не продвигается более десяти минут, пересоздать ее с полным посевом.
 
 Сначала DB_HDD_1 до завершения засева.
-```PowerShell
-Update-MailboxDatabaseCopy -Identity "DB_HDD_1\SANDBOX-MAIL-1" -DeleteExistingFiles -Confirm:$false
+```powershell
+Update-MailboxDatabaseCopy -Identity "DB_HDD_1\SANDBOX-SANDBOX-MAIL-1" -DeleteExistingFiles -Confirm:$false
 ```
 
 После DB_HDD_2.
-```PowerShell
-Update-MailboxDatabaseCopy -Identity "DB_HDD_2\SANDBOX-MAIL-1" -DeleteExistingFiles -Confirm:$false
+```powershell
+Update-MailboxDatabaseCopy -Identity "DB_HDD_2\SANDBOX-SANDBOX-MAIL-1" -DeleteExistingFiles -Confirm:$false
 ```
 
 ### 8.5. Импорт и назначение сертификатов
 
-```PowerShell
+```powershell
 Import-ExchangeCertificate -FileData ([byte[]]$(Get-Content -Path "C:\DISTRIB\Exchange\cmdlets.ru.pfx" -Encoding Byte -ReadCount 0)) -Password (Read-Host -AsSecureString)
 Get-ExchangeCertificate | ft Thumbprint, Subject, Services, NotAfter
 Enable-ExchangeCertificate -Thumbprint <thumbprint> -Services IMAP, POP, IIS, SMTP
@@ -1897,7 +2046,7 @@ Enable-ExchangeCertificate -Thumbprint <thumbprint> -Services IMAP, POP, IIS, SM
 
 ### 8.6. Распределение активных баз данных между серверами
 
-Цель: активная копия DB_HDD_1 на MAIL-1, активная копия DB_HDD_2 на MAIL-2. Нагрузка распределяется, у каждой базы остается пассивная копия на втором сервере.
+Цель: активная копия DB_HDD_1 на SANDBOX-MAIL-1, активная копия DB_HDD_2 на MAIL-2. Нагрузка распределяется, у каждой базы остается пассивная копия на втором сервере.
 
 > [!IMPORTANT]
 > Изменение предпочтения активации, выполненное не на сервере `PrimaryActiveManager`, может не отразиться из-за кэша **AD**.
@@ -1905,51 +2054,53 @@ Enable-ExchangeCertificate -Thumbprint <thumbprint> -Services IMAP, POP, IIS, SM
 
 Зафиксировать текущее состояние.
 
-```PowerShell
+```powershell
 Get-MailboxDatabase -Status | ft Name, MountedOnServer, Mounted, ActivationPreference
 Get-MailboxDatabaseCopyStatus | ft DatabaseName, Name, Status, ActiveDatabaseCopy -AutoSize
 ```
 
 Задать предпочтение активации для DB_HDD_1.
 
-```PowerShell
-Set-MailboxDatabaseCopy -Identity "DB_HDD_1\SANDBOX-MAIL-1" -ActivationPreference 1
+```powershell
+Set-MailboxDatabaseCopy -Identity "DB_HDD_1\SANDBOX-SANDBOX-MAIL-1" -ActivationPreference 1
 Get-MailboxDatabase DB_HDD_1 -Status | ft Name, ActivationPreference
 ```
 
-Ожидается, что для DB_HDD_1 приоритет MAIL-1 равен 1, MAIL-2 равен 2. Для DB_HDD_2 приоритеты остаются MAIL-2 равен 1, MAIL-1 равен 2.
+Ожидается, что для DB_HDD_1 приоритет SANDBOX-MAIL-1 равен 1, MAIL-2 равен 2. Для DB_HDD_2 приоритеты остаются MAIL-2 равен 1, SANDBOX-MAIL-1 равен 2.
 
-```PowerShell
+```powershell
 Get-MailboxDatabase DB_HDD_1 -Status -DomainController sandbox-dc.bit.local | ft Name, ActivationPreference
 ```
+> [!NOTE]
 > Предпочтение активации определяет, на каком сервере база будет активирована после перезагрузки или автоматического переключения, поэтому предпочтение задается до перемещения активной копии.
 
 Переместить активную копию базы.
 
-```PowerShell
-Move-ActiveMailboxDatabase DB_HDD_1 -ActivateOnServer SANDBOX-MAIL-1 -Confirm:$false
+```powershell
+Move-ActiveMailboxDatabase DB_HDD_1 -ActivateOnServer SANDBOX-SANDBOX-MAIL-1 -Confirm:$false
 ```
 
 Если активация не выполняется из-за проверки монтирования, указать политику явно.
 
-```PowerShell
-Move-ActiveMailboxDatabase DB_HDD_1 -ActivateOnServer SANDBOX-MAIL-1 -MountDialOverride BestEffort -Confirm:$false
+```powershell
+Move-ActiveMailboxDatabase DB_HDD_1 -ActivateOnServer SANDBOX-SANDBOX-MAIL-1 -MountDialOverride BestEffort -Confirm:$false
 ```
 
 Проверить результат.
 
-```PowerShell
+```powershell
 Get-MailboxDatabase -Status | ft Name, MountedOnServer, Mounted, ActivationPreference
 Get-MailboxDatabaseCopyStatus | ft DatabaseName, Name, Status, ActiveDatabaseCopy -AutoSize
 ```
 
-> Ожидается: DB_HDD_1 смонтирована на MAIL-1 и активная копия SANDBOX-MAIL-1, DB_HDD_2 смонтирована на MAIL-2 и активная копия SANDBOX-MAIL-2.
+> [!NOTE]
+> Ожидается: DB_HDD_1 смонтирована на SANDBOX-MAIL-1 и активная копия SANDBOX-SANDBOX-MAIL-1, DB_HDD_2 смонтирована на MAIL-2 и активная копия SANDBOX-MAIL-2.
 > Пассивные копии на втором сервере имеют статус `Healthy`.
 > редпочтение активации определяет, на каком сервере база будет активирована после перезагрузки или автоматического переключения, поэтому предпочтение задается до перемещения активной копии.
 
 ### 8.7. Финальная проверка
 
-```PowerShell
+```powershell
 Test-ReplicationHealth
 Get-DatabaseAvailabilityGroup DAG01 -Status | fl Servers, OperationalServers, PrimaryActiveManager
 Get-MailboxDatabase -Status | ft Name, MountedOnServer, Mounted
@@ -1961,9 +2112,9 @@ Test-ReplicationHealth выполнить на каждом сервере DAG. 
 
 Проверить отправку и получение почты.
 
-```PowerShell
+```powershell
 $Body = "Кейс успешно завершен."
-Send-MailMessage -To "<внешний-адрес>" -From "<внутренний-адрес>" -Subject "[EXCHANGE] Recover is done" -Body $Body -Encoding UTF8 -SmtpServer SANDBOX-MAIL-1
+Send-MailMessage -To "<внешний-адрес>" -From "<внутренний-адрес>" -Subject "[EXCHANGE] Recover is done" -Body $Body -Encoding UTF8 -SmtpServer SANDBOX-SANDBOX-MAIL-1
 Get-MessageTrackingLog -Start (Get-Date).AddMinutes(-5) | ft Timestamp, EventId, Recipients, MessageSubject, RecipientStatus
 ```
 
@@ -1972,21 +2123,22 @@ Get-MessageTrackingLog -Start (Get-Date).AddMinutes(-5) | ft Timestamp, EventId,
 
 Проверка подписи DKIM.
 
-```PowerShell
-Send-MailMessage -To "check-auth@verifier.port25.com" -From "<внутренний-адрес>" -Subject "DKIM check" -Body "DKIM test" -SmtpServer SANDBOX-MAIL-1
+```powershell
+Send-MailMessage -To "check-auth@verifier.port25.com" -From "<внутренний-адрес>" -Subject "DKIM check" -Body "DKIM test" -SmtpServer SANDBOX-SANDBOX-MAIL-1
 ```
 
 Ожидается SPF pass и DKIM pass.
 
 ## 9. Итоговое ожидаемое состояние
 
-```PowerShell
+```powershell
 Get-MailboxDatabase -Status | ft Name, MountedOnServer, Mounted, ActivationPreference
 Get-DatabaseAvailabilityGroup DAG01 -Status | fl Servers, OperationalServers, PrimaryActiveManager
 Get-MailboxDatabaseCopyStatus | ft DatabaseName, Name, Status, ActiveDatabaseCopy
 ```
 
-> Ожидаемое состояние: DB_HDD_1 активна на MAIL-1, DB_HDD_2 активна на MAIL-2, у каждой базы есть здоровая пассивная копия на втором сервере.
+> [!NOTE]
+> Ожидаемое состояние: DB_HDD_1 активна на SANDBOX-MAIL-1, DB_HDD_2 активна на MAIL-2, у каждой базы есть здоровая пассивная копия на втором сервере.
 > Оба сервера входят в `OperationalServers`, `PrimaryActiveManager` заполнен, все проверки Test-ReplicationHealth пройдены на обоих серверах, почта ходит в обе стороны, DKIM pass.
 
 ## 10. Типовые ошибки и решения
@@ -2016,24 +2168,26 @@ Get-MailboxDatabaseCopyStatus | ft DatabaseName, Name, Status, ActiveDatabaseCop
 ## 11. Чек-лист восстановления
 
 - [ ] Определен путь восстановления (CU13 или CU15)
-- [ ] DAG подготовлен: MAIL-1 выведен, копии баз удалены, узел удален из кластера
+- [ ] DAG подготовлен: SANDBOX-MAIL-1 выведен, копии баз удалены, узел удален из кластера
 - [ ] MAIL-2 обновлен до CU15, SU установлен, версия файлов совпадает
 - [ ] EDGE обновлен до CU15, SU установлен, serialNumber в AD исправлен
 - [ ] EdgeSync синхронизирован, почта и подпись DKIM проверены
-- [ ] MAIL-1: характеристики машины соответствуют прежним (имя, ОС, CPU, RAM, диски, буквы томов)
-- [ ] MAIL-1: Windows Update, предусловия, доверие к домену в порядке
-- [ ] MAIL-1: watermark отсутствует, RebootPending отсутствует, данные Search Foundation очищены
-- [ ] MAIL-1: serialNumber в AD соответствует уровню организации
-- [ ] MAIL-1: повторно проверено отсутствие в DAG и копий баз
+- [ ] SANDBOX-MAIL-1: характеристики машины соответствуют прежним (имя, ОС, CPU, RAM, диски, буквы томов)
+- [ ] SANDBOX-MAIL-1: Windows Update, предусловия, доверие к домену в порядке
+- [ ] SANDBOX-MAIL-1: watermark отсутствует, RebootPending отсутствует, данные Search Foundation очищены
+- [ ] SANDBOX-MAIL-1: serialNumber в AD соответствует уровню организации
+- [ ] SANDBOX-MAIL-1: повторно проверено отсутствие в DAG и копий баз
 - [ ] Подписка EDGE снята перед RecoverServer
 - [ ] RecoverServer выполнен с носителя CU15
-- [ ] SU установлен на MAIL-1, службы запущены, Extended Protection совпадает
+- [ ] SU установлен на SANDBOX-MAIL-1, службы запущены, Extended Protection совпадает
 - [ ] EDGE переподписан, перезагружен, EdgeSync синхронизирован
-- [ ] MAIL-1 введен в DAG, оба узла Up
-- [ ] Копии баз на MAIL-1 Healthy
+- [ ] SANDBOX-MAIL-1 введен в DAG, оба узла Up
+- [ ] Копии баз на SANDBOX-MAIL-1 Healthy
 - [ ] PrimaryActiveManager определен через -Status, Test-ReplicationHealth пройден на обоих серверах
 - [ ] Сертификаты импортированы и назначены для IMAP, POP, IIS, SMTP
-- [ ] Предпочтение активации задано: DB_HDD_1 первым MAIL-1, DB_HDD_2 первым MAIL-2
-- [ ] Активные копии распределены: DB_HDD_1 на MAIL-1, DB_HDD_2 на MAIL-2
+- [ ] Предпочтение активации задано: DB_HDD_1 первым SANDBOX-MAIL-1, DB_HDD_2 первым MAIL-2
+- [ ] Активные копии распределены: DB_HDD_1 на SANDBOX-MAIL-1, DB_HDD_2 на MAIL-2
 - [ ] Пассивные копии на втором сервере в статусе Healthy
 - [ ] Почта отправляется и принимается, DKIM pass
+
+<p align="right"><a href="#readme-top">🔝</a></p>
