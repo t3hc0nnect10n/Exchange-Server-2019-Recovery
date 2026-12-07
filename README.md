@@ -2,7 +2,7 @@
 
 <div align="center">
     
-# Восстановление Exchange Server 2019 после утраты EDGE и SANDBOX-MAIL-1
+# Восстановление Exchange Server 2019 после утраты EDGE и MAIL-1
 
 </div>
 
