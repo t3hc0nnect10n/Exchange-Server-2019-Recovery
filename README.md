@@ -21,9 +21,7 @@ ExtendedProtectionTokenCheckingMode. Допустимые значения: None
 
 Это известный дефект CU14: значение переменной, используемой при создании виртуального каталога, не определено в Exchange Server 2019 CU14. Дефект исправлен в CU15.
 
-Официальное описание и рекомендации Microsoft:
-
-> [Статья](https://support.microsoft.com/ru-ru/servicing/exchange/server/cannot-convert-null-to-type-error-and-exchange-2019-cu14-recoverserver-fails)
+Официальное описание и рекомендации Microsoft - [ссылка](https://support.microsoft.com/ru-ru/servicing/exchange/server/cannot-convert-null-to-type-error-and-exchange-2019-cu14-recoverserver-fails)
 
 Ключи `/DoNotEnableEP` и `/DoNotEnableEP_FEEndpoints` данную ошибку не обходят.
 Проверены оба варианта и их комбинация: ошибка сохраняется, так как переменная формируется внутри установщика и не зависит от этих ключей.
