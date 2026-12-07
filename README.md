@@ -1623,38 +1623,89 @@ Get-Service MSExchangeADTopology, MSExchangeServiceHost, MSExchangeIS, MSExchang
 
 #### 7.11.3. Запустить службы в требуемом порядке
 
-Сначала запускается `ServiceHost`, затем `Information Store`, затем `RPC` и остальные службы обработки и доставки.
-Между запуском `ServiceHost` и `Information Store` выдерживается пауза: служба хранилища обращается к конфигурации, полученной от `ServiceHost`.
+Порядок запуска определяется зависимостями. Служба ServiceHost отдает конфигурацию остальным службам, без нее не инициализируются Information Store и транспорт. Служба Information Store является основой для RPC, Replication, Assistants, Submission, Delivery, Throttling и MailboxReplication. Транспорт нужен для TransportLogSearch, Submission, Delivery и EdgeSync. Службы IIS обеспечивают клиентский доступ.
+
+Порядок запуска:
+
+| № | Служба | Назначение | Зависит от |
+|---|---|---|---|
+| 1 | IISAdmin | управление IIS | — |
+| 2 | W3SVC | веб-публикация: OWA, ECP, EWS, MAPI | IISAdmin |
+| 3 | WinRM | удаленное управление, Exchange PowerShell | — |
+| 4 | MSExchangeADTopology | доступ к топологии и конфигурации AD | WinRM, AD |
+| 5 | MSExchangeServiceHost | хост служб Exchange, отдает конфигурацию остальным | ADTopology |
+| 6 | MSExchangeIS | хранилище почтовых ящиков | ADTopology, ServiceHost |
+| 7 | MSExchangeRPC | RPC-доступ клиентов к хранилищу | IS |
+| 8 | MSExchangeRepl | репликация, Active Manager | IS |
+| 9 | MSExchangeMailboxAssistants | помощники почтовых ящиков | IS |
+| 10 | MSExchangeTransport | транспорт Hub | ADTopology, ServiceHost |
+| 11 | MSExchangeFrontEndTransport | фронтенд-транспорт, если присутствует | ADTopology, ServiceHost |
+| 12 | MSExchangeTransportLogSearch | поиск по журналам транспорта | Transport |
+| 13 | MSExchangeSubmission | прием сообщений от хранилища | IS, Transport |
+| 14 | MSExchangeDelivery | доставка в хранилище | IS, Transport |
+| 15 | MSExchangeThrottling | ограничение нагрузки | IS |
+| 16 | MSExchangeMailboxReplication | перемещение ящиков, MRS | IS, RPC |
+
+Запустить службы в указанном порядке. Скрипт пропускает уже работающие службы и отсутствующие компоненты, выводит результат по каждой службе.
 
 ```PowerShell
-Start-Service MSExchangeServiceHost
-Start-Sleep -Seconds 10
-Start-Service MSExchangeIS
-Start-Sleep -Seconds 15
-Start-Service MSExchangeRPC
-Start-Service MSExchangeDelivery
-Start-Service MSExchangeSubmission
-Start-Service MSExchangeThrottling
-Start-Service MSExchangeMailboxReplication
-Start-Service MSExchangeTransport -ErrorAction SilentlyContinue
-Start-Service MSExchangeTransportLogSearch -ErrorAction SilentlyContinue
-Start-Service MSExchangeEdgeSync -ErrorAction SilentlyContinue
+$order = @(
+    'IISAdmin',
+    'W3SVC',
+    'WinRM',
+    'MSExchangeADTopology',
+    'MSExchangeServiceHost',
+    'MSExchangeIS',
+    'MSExchangeRPC',
+    'MSExchangeRepl',
+    'MSExchangeMailboxAssistants',
+    'MSExchangeTransport',
+    'MSExchangeFrontEndTransport',
+    'MSExchangeTransportLogSearch',
+    'MSExchangeSubmission',
+    'MSExchangeDelivery',
+    'MSExchangeThrottling',
+    'MSExchangeMailboxReplication'
+)
+
+foreach ($name in $order) {
+    $svc = Get-Service -Name $name -ErrorAction SilentlyContinue
+    if (-not $svc) {
+        Write-Host ("SKIP  {0}" -f $name) -ForegroundColor DarkGray
+        continue
+    }
+    if ($svc.Status -eq 'Running') {
+        Write-Host ("OK    {0}" -f $name) -ForegroundColor Green
+        continue
+    }
+    try {
+        Start-Service -Name $name -ErrorAction Stop
+        Start-Sleep -Seconds 5
+        $state = (Get-Service -Name $name).Status
+        Write-Host ("START {0} -> {1}" -f $name, $state) -ForegroundColor Yellow
+    }
+    catch {
+        Write-Host ("FAIL  {0} : {1}" -f $name, $_.Exception.Message) -ForegroundColor Red
+    }
+}
 ```
 
-Проверить результат.
+Проверить состояние всех служб и тест состояния ролей.
 
 ```PowerShell
-Get-Service MSExchangeServiceHost, MSExchangeIS, MSExchangeRPC, MSExchangeDelivery, MSExchangeSubmission, MSExchangeThrottling, MSExchangeMailboxReplication, MSExchangeTransport, MSExchangeTransportLogSearch, MSExchangeEdgeSync | ft Name, Status
+Get-Service IISAdmin, W3SVC, WinRM, MSExchangeADTopology, MSExchangeServiceHost, MSExchangeIS, MSExchangeRPC, MSExchangeRepl, MSExchangeMailboxAssistants, MSExchangeTransport, MSExchangeTransportLogSearch, MSExchangeSubmission, MSExchangeDelivery, MSExchangeThrottling, MSExchangeMailboxReplication | ft Name, Status
 Test-ServiceHealth
 ```
 
-Ожидаемые значения:
+Ожидается, что службы находятся в состоянии Running, роль сервера почтовых ящиков и роль клиентского доступа показывают RequiredServicesRunning равное True.
 
-| Роль | RequiredServicesRunning |
-|---|---|
-| Роль сервера почтовых ящиков | True |
-| Роль сервера клиентского доступа | True |
-| Роль транспортного сервера-концентратора | False на этом этапе, так как служба MSExchangeEdgeSync не работает при отсутствии подписки EDGE |
+Служба MSExchangeEdgeSync запускается отдельно, так как зависит от наличия подписки EDGE.
+
+```PowerShell
+Start-Service MSExchangeEdgeSync -ErrorAction SilentlyContinue
+Get-Service MSExchangeEdgeSync | ft Name, Status, StartType
+Test-ServiceHealth
+```
 
 > Служба `MSExchangeEdgeSync` не запустится, пока подписка EDGE не создана. Это ожидаемо: служба поднимется после переподписки EDGE в разделе 8.1. Остальные службы должны быть в состоянии `Running`.
 
